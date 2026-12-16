@@ -85,39 +85,100 @@ export function openPlugins(store) {
     };
   }
 
+  function savedAppCredentials(userId, provider) {
+    const payload = store.pluginAppCredential(userId, provider.id);
+    if (!payload) return {};
+    try {
+      return JSON.parse(decryptSecret(payload));
+    } catch {
+      return {};
+    }
+  }
+
+  function appCredentials(userId, provider) {
+    const saved = savedAppCredentials(userId, provider);
+    const values = {};
+    for (const field of provider.credentialFields) {
+      values[field.key] = String(saved[field.key] ?? process.env[field.env] ?? '').trim();
+    }
+    return values;
+  }
+
+  function appConfigured(provider, app) {
+    return provider.credentialFields.every(({ key }) => Boolean(app[key]));
+  }
+
   function status(userId) {
     const connections = store.pluginConnections(userId);
     return {
-      providers: [...providers.values()].map((provider) => ({
-        id: provider.id,
-        label: provider.label,
-        envKeys: provider.envKeys,
-        scopes: provider.scopes,
-        caveat: provider.caveat,
-        configured: provider.configured(),
-        connection: publicConnection(connections.find(({ provider: id }) => id === provider.id)),
-      })),
+      providers: [...providers.values()].map((provider) => {
+        const app = appCredentials(userId, provider);
+        const saved = savedAppCredentials(userId, provider);
+        return {
+          id: provider.id,
+          label: provider.label,
+          scopes: provider.scopes,
+          caveat: provider.caveat,
+          configured: appConfigured(provider, app),
+          credentials: provider.credentialFields.map((field) => ({
+            key: field.key,
+            label: field.label,
+            secret: Boolean(field.secret),
+            value: field.secret ? '' : app[field.key],
+            hasValue: Boolean(app[field.key]),
+            source: saved[field.key] ? 'saved' : process.env[field.env] ? 'env' : '',
+          })),
+          connection: publicConnection(connections.find(({ provider: id }) => id === provider.id)),
+        };
+      }),
       redirectUri: `${publicUrl()}/api/plugins/callback`,
     };
+  }
+
+  function saveCredentials(userId, providerId, input) {
+    const provider = providers.get(providerId);
+    if (!provider) throw invalid('未知的插件类型。');
+    const existing = savedAppCredentials(userId, provider);
+    const next = { ...existing };
+    for (const field of provider.credentialFields) {
+      const value = typeof input?.[field.key] === 'string' ? input[field.key].trim() : '';
+      if (value) next[field.key] = value.slice(0, 1000);
+    }
+    const effective = {};
+    for (const field of provider.credentialFields) {
+      effective[field.key] = String(next[field.key] ?? process.env[field.env] ?? '').trim();
+    }
+    if (!appConfigured(provider, effective)) {
+      throw invalid(`请填写 ${provider.credentialFields.map(({ label }) => label).join(' / ')}。`);
+    }
+    if (Object.keys(next).length) {
+      store.savePluginAppCredential(userId, provider.id, encryptSecret(JSON.stringify(next)));
+    }
+    return status(userId);
   }
 
   async function authorize(userId, providerId) {
     const provider = providers.get(providerId);
     if (!provider) throw invalid('未知的插件类型。');
-    if (!provider.configured()) throw invalid(`请先在 .env 中配置 ${provider.envKeys.join('、')}。`);
+    const app = appCredentials(userId, provider);
+    if (!appConfigured(provider, app)) {
+      throw invalid(`请先填写并保存 ${provider.label} 的应用凭据。`);
+    }
     const redirectUri = `${publicUrl()}/api/plugins/callback`;
     const state = randomUUID();
     states.set(state, { userId, provider: provider.id, redirectUri, at: Date.now() });
     for (const [key, entry] of states) if (Date.now() - entry.at > 10 * 60_000) states.delete(key);
-    return { url: provider.authorizeUrl({ redirectUri, state }), redirectUri };
+    return { url: provider.authorizeUrl(app, { redirectUri, state }), redirectUri };
   }
 
   async function credentialsFor(userId, connection) {
     const provider = providers.get(connection.provider);
-    const credentials = readCredentials(connection);
+    const app = appCredentials(userId, provider);
+    let credentials = readCredentials(connection);
+    if (!credentials.clientId && app.clientId) credentials = { ...credentials, clientId: app.clientId };
     if (credentials.expiresAt && credentials.expiresAt < Date.now() + 120_000 && credentials.refreshToken) {
       try {
-        const refreshed = await provider.refresh(credentials);
+        const refreshed = await provider.refresh(app, credentials);
         const merged = { ...credentials, ...refreshed, openId: refreshed.openId || credentials.openId };
         store.updatePluginConnection(userId, connection.id, {
           credentials: encryptSecret(JSON.stringify(merged)), expiresAt: merged.expiresAt ?? null, status: 'connected',
@@ -142,7 +203,9 @@ export function openPlugins(store) {
       return { redirect: `/?plugin=${provider.id}&plugin_status=error&plugin_message=${encodeURIComponent(searchParams.get('error_description') || '授权被拒绝。')}` };
     }
     try {
-      const credentials = await provider.exchange({ code: searchParams.get('code') ?? '', redirectUri: entry.redirectUri });
+      const app = appCredentials(entry.userId, provider);
+      if (!appConfigured(provider, app)) throw new Error(`请重新填写 ${provider.label} 的应用凭据。`);
+      const credentials = await provider.exchange(app, { code: searchParams.get('code') ?? '', redirectUri: entry.redirectUri });
       const account = await provider.account(credentials);
       store.savePluginConnection(entry.userId, {
         provider: provider.id, account, credentials: encryptSecret(JSON.stringify(credentials)),
@@ -262,6 +325,7 @@ export function openPlugins(store) {
     status,
     authorize,
     callback,
+    saveCredentials,
     resolveScopes,
     retrieve,
     listDocuments,

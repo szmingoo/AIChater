@@ -1,21 +1,9 @@
+import { openPage } from './panel.js';
+
 let deps = null;
 let profiles = [];
 let editingId = null;
 let saving = false;
-
-function el(tag, className, value) {
-  const node = document.createElement(tag);
-  if (className) node.className = className;
-  if (value !== undefined) node.textContent = value;
-  return node;
-}
-
-function button(label, onClick, className = 'action') {
-  const node = el('button', className, label);
-  node.type = 'button';
-  node.addEventListener('click', onClick);
-  return node;
-}
 
 function error(message = '') {
   const box = document.getElementById('settings-error');
@@ -32,8 +20,6 @@ function formValues() {
     baseUrl: document.getElementById('model-base-url').value.trim(),
     apiKey: document.getElementById('model-api-key').value.trim(),
     model: document.getElementById('model-name').value.trim(),
-    temperature: Number(document.getElementById('model-temperature').value),
-    contextWindow: Number(document.getElementById('model-context').value),
     vision: document.getElementById('model-vision').checked,
     isDefault: document.getElementById('model-default').checked,
   };
@@ -45,62 +31,14 @@ function fillForm(profile, fallback) {
   document.getElementById('model-api-key').value = '';
   document.getElementById('model-api-key').placeholder = profile?.hasApiKey ? '已保存，留空则不修改' : '输入模型服务的 API Key';
   document.getElementById('model-name').value = profile?.model ?? fallback.model;
-  document.getElementById('model-temperature').value = String(profile?.temperature ?? 0.7);
-  document.getElementById('model-context').value = String(profile?.contextWindow ?? 8192);
   document.getElementById('model-vision').checked = Boolean(profile?.vision);
   document.getElementById('model-default').checked = profile ? profile.isDefault : true;
   hint(profile ? `正在编辑「${profile.name}」。` : '');
 }
 
-function renderList() {
-  const list = document.getElementById('model-list');
-  list.replaceChildren();
-  if (!profiles.length) list.append(el('p', 'menu-empty', '还没有保存的模型，当前使用 .env 中的默认配置。'));
-  for (const profile of profiles) {
-    const row = el('div', 'model-row');
-    const info = el('div', 'model-row-info');
-    const title = el('strong', '', profile.name);
-    if (profile.isDefault) title.append(el('span', 'kb-badge ready', '默认'));
-    info.append(title);
-    info.append(el('small', '', profile.model));
-    info.append(el('small', 'model-url', profile.baseUrl));
-    row.append(info);
-    const actions = el('div', 'model-row-actions');
-    if (!profile.isDefault) {
-      actions.append(button('设为默认', async () => {
-        try {
-          await deps.post(`/api/models/${profile.id}/default`, {});
-          await load();
-          deps.notify(`已切换默认模型：${profile.model}`);
-        } catch (err) {
-          error(err.message);
-        }
-      }));
-    }
-    actions.append(button('编辑', () => {
-      fillForm(profile, profile);
-      error();
-    }));
-    actions.append(button('删除', async () => {
-      if (!window.confirm(`删除模型配置「${profile.name}」？`)) return;
-      try {
-        await deps.api(`/api/models/${profile.id}`, { method: 'DELETE' });
-        if (editingId === profile.id) editingId = null;
-        await load();
-      } catch (err) {
-        error(err.message);
-      }
-    }, 'danger-action'));
-    row.append(actions);
-    list.append(row);
-  }
-}
-
 async function load() {
   const data = await (await deps.api('/api/models')).json();
   profiles = data.profiles;
-  document.getElementById('settings-model').textContent = profiles.find(({ isDefault }) => isDefault)?.model ?? `${data.env.model}（默认）`;
-  renderList();
   if (editingId) {
     const profile = profiles.find(({ id }) => id === editingId);
     if (profile) fillForm(profile, profile);
@@ -134,7 +72,6 @@ export function initSettings(dependencies) {
     document.getElementById('sidebar').classList.remove('open');
     void openSettings();
   });
-  document.getElementById('settings-close').addEventListener('click', () => document.getElementById('settings-dialog').close());
   document.getElementById('toggle-key').addEventListener('click', () => {
     const input = document.getElementById('model-api-key');
     input.type = input.type === 'password' ? 'text' : 'password';
@@ -197,11 +134,10 @@ export function initSettings(dependencies) {
 }
 
 export async function openSettings() {
-  const dialog = document.getElementById('settings-dialog');
-  if (!dialog.open) dialog.showModal();
   error();
   editingId = null;
   document.getElementById('model-base-url').value = '';
+  openPage('settings');
   try {
     await load();
   } catch (err) {

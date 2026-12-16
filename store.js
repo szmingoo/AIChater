@@ -140,6 +140,13 @@ export function openStore(directory) {
       created_at TEXT NOT NULL,
       updated_at TEXT NOT NULL
     );
+    CREATE TABLE IF NOT EXISTS plugin_app_credentials (
+      user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      provider TEXT NOT NULL,
+      credentials TEXT NOT NULL,
+      updated_at TEXT NOT NULL,
+      PRIMARY KEY (user_id, provider)
+    );
     CREATE TABLE IF NOT EXISTS plugin_documents (
       connection_id TEXT NOT NULL REFERENCES plugin_connections(id) ON DELETE CASCADE,
       external_id TEXT NOT NULL,
@@ -285,6 +292,11 @@ export function openStore(directory) {
   const updatePlugin = db.prepare(`UPDATE plugin_connections SET account = ?, credentials = ?, scopes = ?, status = ?,
     expires_at = ?, updated_at = ? WHERE id = ?`);
   const removePlugin = db.prepare('DELETE FROM plugin_connections WHERE id = ? AND user_id = ?');
+  const getPluginAppCredential = db.prepare('SELECT credentials FROM plugin_app_credentials WHERE user_id = ? AND provider = ?');
+  const savePluginAppCredential = db.prepare(`INSERT INTO plugin_app_credentials (user_id, provider, credentials, updated_at)
+    VALUES (?, ?, ?, ?) ON CONFLICT(user_id, provider) DO UPDATE SET credentials = excluded.credentials,
+    updated_at = excluded.updated_at`);
+  const removePluginAppCredential = db.prepare('DELETE FROM plugin_app_credentials WHERE user_id = ? AND provider = ?');
   const pluginDocs = db.prepare(`SELECT external_id AS externalId, title, type, url, content, fetched_at AS fetchedAt
     FROM plugin_documents WHERE connection_id = ? ORDER BY title`);
   const getPluginDoc = db.prepare(`SELECT external_id AS externalId, title, type, url, content, fetched_at AS fetchedAt
@@ -608,6 +620,11 @@ export function openStore(directory) {
       removePlugin.run(id, userId);
       return true;
     },
+    pluginAppCredential: (userId, provider) => getPluginAppCredential.get(userId, provider)?.credentials ?? null,
+    savePluginAppCredential(userId, provider, credentials) {
+      savePluginAppCredential.run(userId, provider, credentials, new Date().toISOString());
+    },
+    deletePluginAppCredential: (userId, provider) => removePluginAppCredential.run(userId, provider).changes > 0,
     pluginDocuments: (connectionId) => pluginDocs.all(connectionId),
     pluginDocument: (connectionId, externalId) => getPluginDoc.get(connectionId, externalId) ?? null,
     savePluginDocument(connectionId, document) {

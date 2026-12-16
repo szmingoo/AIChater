@@ -18,29 +18,23 @@
         <button class="new-chat" id="new-chat" type="button"><span aria-hidden="true">＋</span> 新建会话</button>
         <nav class="workspace-nav" aria-label="工作区">
           <button class="workspace-link" id="open-settings" type="button">
-            <span aria-hidden="true">⚙</span><span>模型配置</span><small id="settings-model"></small>
+            <span aria-hidden="true">⚙</span><span>模型配置</span>
           </button>
           <button class="workspace-link" id="open-kb" type="button">
-            <span aria-hidden="true">▤</span><span>知识库</span><small id="kb-summary"></small>
+            <span aria-hidden="true">▤</span><span>知识库</span>
           </button>
           <button class="workspace-link" id="open-plugins" type="button">
-            <span aria-hidden="true">⇄</span><span>插件</span><small id="plugin-summary"></small>
+            <span aria-hidden="true">⇄</span><span>插件</span>
           </button>
         </nav>
         <nav class="history" aria-label="会话历史">
           <h2>会话历史</h2>
           <div id="history-list"></div>
         </nav>
-        <div class="connections">
-          <button id="refresh-status" type="button" class="connection-heading" title="重新检查服务连接">本地服务 <span aria-hidden="true">↻</span></button>
-          <div class="service" id="text-service"><span class="dot"></span><span>LM Studio</span><small>检查中</small></div>
-          <div class="service" id="image-service"><span class="dot"></span><span>FastSD CPU</span><small>检查中</small></div>
-          <div class="service" id="storage-service"><span class="dot"></span><span>MinIO</span><small>检查中</small></div>
-          <div class="service" id="knowledge-service"><span class="dot"></span><span>调解话术</span><small>检查中</small></div>
-        </div>
       </aside>
 
-      <main class="main">
+      <div class="stage">
+      <main class="main" id="chat-view">
         <header class="header">
           <button class="sidebar-toggle" id="sidebar-toggle" type="button" aria-label="会话侧栏" aria-controls="sidebar" aria-expanded="false">☰</button>
           <h1 id="chat-title">新会话</h1>
@@ -119,6 +113,78 @@
           <div class="keyboard-hint"><kbd>Enter</kbd> 发送 <span>·</span> <kbd>Shift + Enter</kbd> 换行</div>
         </footer>
       </main>
+      <section class="workspace-page" id="page-kb" hidden aria-label="知识库">
+        <header class="page-head">
+          <button class="page-back" data-page-close type="button">← 返回聊天</button>
+          <h2>知识库</h2>
+        </header>
+        <div class="page-body">
+          <div class="kb-layout">
+            <aside class="kb-bases">
+              <button class="primary-action block" id="kb-create-base" type="button">新建知识库</button>
+              <div id="kb-base-list"></div>
+            </aside>
+            <section class="kb-content">
+              <div class="kb-toolbar">
+                <strong id="kb-title"></strong>
+                <span id="kb-meta"></span>
+                <button class="action" id="kb-upload" type="button">上传文档</button>
+              </div>
+              <p class="field-hint">上传后会在后台完成：解析切块 → 写入向量库 → 生成摘要与目录。</p>
+              <div class="kb-tree" id="kb-tree"></div>
+              <section class="kb-detail" id="kb-detail" hidden></section>
+            </section>
+          </div>
+          <input id="kb-file" type="file" accept=".pdf,.docx,.xlsx,.csv" multiple hidden>
+          <p class="notice dialog-notice" id="kb-error" role="alert" hidden></p>
+        </div>
+      </section>
+      <section class="workspace-page" id="page-plugins" hidden aria-label="插件">
+        <header class="page-head">
+          <button class="page-back" data-page-close type="button">← 返回聊天</button>
+          <h2>插件</h2>
+        </header>
+        <div class="page-body">
+          <p class="field-hint">填写并保存应用凭据后连接飞书或腾讯文档，即可在输入框的「插件」中挂载文档并引用。</p>
+          <div id="plugin-list"></div>
+          <section class="plugin-picker" id="plugin-documents" hidden></section>
+          <p class="notice dialog-notice" id="plugin-error" role="alert" hidden></p>
+        </div>
+      </section>
+      <section class="workspace-page" id="page-settings" hidden aria-label="模型配置">
+        <header class="page-head">
+          <button class="page-back" data-page-close type="button">← 返回聊天</button>
+          <h2>模型配置</h2>
+        </header>
+        <div class="page-body">
+          <div class="settings-layout">
+            <form class="settings-form" id="settings-form">
+              <label for="model-base-url">服务地址 <small>Base URL</small></label>
+              <input id="model-base-url" type="url" inputmode="url" placeholder="http://localhost:1234/v1" required>
+              <label for="model-api-key">API Key <small>本地免鉴权可留空</small></label>
+              <div class="key-row">
+                <input id="model-api-key" type="password" autocomplete="off" placeholder="输入模型服务的 API Key">
+                <button class="action" id="toggle-key" type="button" aria-label="显示或隐藏 API Key">👁</button>
+              </div>
+              <label for="model-name">模型名称</label>
+              <div class="key-row">
+                <input id="model-name" list="model-suggestions" placeholder="minicpm-v-4.6" required>
+                <button class="action" id="read-models" type="button">⟳ 读取列表</button>
+              </div>
+              <datalist id="model-suggestions"></datalist>
+              <label class="check-row"><input id="model-vision" type="checkbox"> 支持视觉输入（可读取会话中的图片）</label>
+              <label class="check-row"><input id="model-default" type="checkbox" checked> 设为当前默认模型</label>
+              <div class="dialog-actions">
+                <span class="field-hint" id="settings-hint">API Key 使用本地 AES-256-GCM 加密保存。</span>
+                <button class="action" id="test-model" type="button">测试连接</button>
+                <button class="primary-action" type="submit">保存配置</button>
+              </div>
+              <p class="notice dialog-notice" id="settings-error" role="alert" hidden></p>
+            </form>
+          </div>
+        </div>
+      </section>
+      </div>
     </div>
 
     <dialog class="workspace-dialog" id="history-dialog" aria-labelledby="history-dialog-title">
@@ -141,84 +207,6 @@
       </div>
       <p class="notice dialog-notice" id="history-error" role="alert" hidden></p>
     </dialog>
-    <dialog class="workspace-dialog kb-dialog" id="kb-dialog" aria-labelledby="kb-dialog-title">
-      <header class="dialog-head">
-        <h2 id="kb-dialog-title">知识库</h2>
-        <button class="dialog-close" id="kb-close" type="button" aria-label="关闭">×</button>
-      </header>
-      <div class="kb-layout">
-        <aside class="kb-bases">
-          <button class="primary-action block" id="kb-create-base" type="button">新建知识库</button>
-          <div id="kb-base-list"></div>
-        </aside>
-        <section class="kb-content">
-          <div class="kb-toolbar">
-            <strong id="kb-title"></strong>
-            <span id="kb-meta"></span>
-            <button class="action" id="kb-new-folder" type="button">新建文件夹</button>
-            <button class="action" id="kb-upload" type="button">上传文档</button>
-          </div>
-          <p class="field-hint">上传后会在后台完成：解析切块 → 写入向量库 → 生成摘要与目录。当前上传目标会显示在树中。</p>
-          <div class="kb-tree" id="kb-tree"></div>
-          <section class="kb-detail" id="kb-detail" hidden></section>
-        </section>
-      </div>
-      <input id="kb-file" type="file" accept=".pdf,.docx,.xlsx,.csv" multiple hidden>
-      <p class="notice dialog-notice" id="kb-error" role="alert" hidden></p>
-    </dialog>
-
-    <dialog class="workspace-dialog settings-dialog" id="settings-dialog" aria-labelledby="settings-dialog-title">
-      <header class="dialog-head">
-        <h2 id="settings-dialog-title">模型配置</h2>
-        <button class="dialog-close" id="settings-close" type="button" aria-label="关闭">×</button>
-      </header>
-      <div class="settings-layout">
-        <form class="settings-form" id="settings-form">
-          <label for="model-base-url">服务地址 <small>Base URL</small></label>
-          <input id="model-base-url" type="url" inputmode="url" placeholder="http://localhost:1234/v1" required>
-          <p class="field-hint">填写任意 OpenAI 兼容服务的地址（本地部署工具或云端服务均可），模型类型会自动识别。知识库向量仍使用 LM Studio 的嵌入模型（LM_STUDIO_EMBEDDING_MODEL）。</p>
-          <label for="model-api-key">API Key <small>本地免鉴权可留空</small></label>
-          <div class="key-row">
-            <input id="model-api-key" type="password" autocomplete="off" placeholder="输入模型服务的 API Key">
-            <button class="action" id="toggle-key" type="button" aria-label="显示或隐藏 API Key">👁</button>
-          </div>
-          <label for="model-name">模型名称</label>
-          <div class="key-row">
-            <input id="model-name" list="model-suggestions" placeholder="minicpm-v-4.6" required>
-            <button class="action" id="read-models" type="button">⟳ 读取列表</button>
-          </div>
-          <datalist id="model-suggestions"></datalist>
-          <div class="settings-grid">
-            <label for="model-temperature">温度<input id="model-temperature" type="number" min="0" max="2" step="0.1" value="0.7"></label>
-            <label for="model-context">上下文长度<input id="model-context" type="number" min="512" step="512" value="8192"></label>
-          </div>
-          <label class="check-row"><input id="model-vision" type="checkbox"> 支持视觉输入（可读取会话中的图片）</label>
-          <label class="check-row"><input id="model-default" type="checkbox" checked> 设为当前默认模型</label>
-          <div class="dialog-actions">
-            <span class="field-hint" id="settings-hint">API Key 使用本地 AES-256-GCM 加密保存。</span>
-            <button class="action" id="test-model" type="button">测试连接</button>
-            <button class="primary-action" type="submit">保存配置</button>
-          </div>
-          <p class="notice dialog-notice" id="settings-error" role="alert" hidden></p>
-        </form>
-        <aside class="settings-list">
-          <h3>模型列表</h3>
-          <div id="model-list"></div>
-        </aside>
-      </div>
-    </dialog>
-
-    <dialog class="workspace-dialog plugin-dialog" id="plugin-dialog" aria-labelledby="plugin-dialog-title">
-      <header class="dialog-head">
-        <h2 id="plugin-dialog-title">插件</h2>
-        <button class="dialog-close" id="plugin-close" type="button" aria-label="关闭">×</button>
-      </header>
-      <p class="field-hint">连接飞书云文档或腾讯文档后，可以在输入框的「插件」里勾选具体文档挂载到本轮对话，回答会带上引用。</p>
-      <div id="plugin-list"></div>
-      <section class="plugin-picker" id="plugin-documents" hidden></section>
-      <p class="notice dialog-notice" id="plugin-error" role="alert" hidden></p>
-    </dialog>
-
     <dialog class="lightbox" id="lightbox" aria-label="查看图片">
       <form method="dialog"><button type="submit" aria-label="关闭预览">×</button></form>
       <img id="preview" alt="生成图片的原图预览">

@@ -1,3 +1,5 @@
+import { openPage } from './panel.js';
+
 let deps = null;
 let providers = [];
 let connections = [];
@@ -76,6 +78,56 @@ function renderOptions() {
   }));
 }
 
+function credentialSource(field) {
+  if (field.source === 'env') return '已从 .env 读取';
+  if (field.source === 'saved') return '已保存';
+  return '';
+}
+
+function renderCredentials(provider) {
+  const section = el('div', 'plugin-credentials');
+  const inputs = new Map();
+  for (const field of provider.credentials ?? []) {
+    const label = el('label', '', field.label);
+    const source = credentialSource(field);
+    if (source) label.append(el('small', '', source));
+    section.append(label);
+    const input = document.createElement('input');
+    input.autocomplete = 'off';
+    input.placeholder = field.hasValue ? (field.secret ? '已保存，留空则不修改' : '') : `请输入 ${field.label}`;
+    if (field.secret) {
+      input.type = 'password';
+      const row = el('div', 'key-row');
+      row.append(input, button('👁', () => {
+        input.type = input.type === 'password' ? 'text' : 'password';
+      }));
+      section.append(row);
+    } else {
+      input.type = 'text';
+      input.value = field.value ?? '';
+      section.append(input);
+    }
+    inputs.set(field.key, input);
+  }
+  const actions = el('div', 'plugin-actions');
+  actions.append(button('保存凭据', async () => {
+    error();
+    const body = { provider: provider.id };
+    for (const [key, input] of inputs) body[key] = input.value.trim();
+    try {
+      await deps.post('/api/plugins/credentials', body);
+      await refreshPlugins();
+      renderProviders();
+      deps.notify('应用凭据已保存。');
+    } catch (err) {
+      error(err.message);
+    }
+  }, provider.configured ? 'action' : 'primary-action'));
+  section.append(actions);
+  if (!provider.configured) section.append(el('p', 'field-hint', '填写并保存完整凭据后才能连接。'));
+  return section;
+}
+
 function renderProviders() {
   const box = document.getElementById('plugin-list');
   box.replaceChildren();
@@ -87,9 +139,7 @@ function renderProviders() {
     head.append(el('span', `kb-badge ${connection ? 'ready' : 'queued'}`, connection ? '已连接' : provider.configured ? '可连接' : '未配置'));
     card.append(head);
     if (provider.caveat) card.append(el('p', 'plugin-caveat', provider.caveat));
-    if (!provider.configured) {
-      card.append(el('p', 'field-hint', `请在 .env 配置：${provider.envKeys.join('、')}，重启服务后再连接。`));
-    }
+    card.append(renderCredentials(provider));
     if (connection) {
       const actions = el('div', 'plugin-actions');
       if (connection.account) actions.append(el('small', '', `账号：${connection.account}`));
@@ -102,9 +152,10 @@ function renderProviders() {
         try {
           await deps.api(`/api/plugins/${connection.id}`, { method: 'DELETE' });
           mounts = mounts.filter((mount) => mount.connectionId !== connection.id);
+          if (selectedConnection?.id === connection.id) selectedConnection = null;
           renderMounts();
           await refreshPlugins();
-          await openPluginDialog();
+          renderProviders();
         } catch (err) {
           error(err.message);
         }
@@ -112,7 +163,7 @@ function renderProviders() {
       card.append(actions);
     } else {
       const actions = el('div', 'plugin-actions');
-      const connect = button(provider.configured ? '连接并授权' : '缺少应用凭据', async () => {
+      const connect = button(provider.configured ? '连接并授权' : '请先保存凭据', async () => {
         error();
         try {
           const { url } = await (await deps.post('/api/plugins', { provider: provider.id })).json();
@@ -122,6 +173,7 @@ function renderProviders() {
         }
       }, provider.configured ? 'primary-action' : 'action');
       connect.disabled = !provider.configured;
+      connect.title = provider.configured ? '' : '填写并保存应用凭据后才能连接';
       actions.append(connect);
       card.append(actions);
     }
@@ -214,7 +266,6 @@ export async function refreshPlugins() {
     const data = await (await deps.api('/api/plugins')).json();
     providers = data.providers;
     connections = providers.map(({ connection }) => connection).filter(Boolean);
-    document.getElementById('plugin-summary').textContent = connections.length ? `${connections.length} 个` : '';
     renderOptions();
   } catch (err) {
     deps.notify(err.message);
@@ -227,7 +278,18 @@ export function initPlugins(dependencies) {
     document.getElementById('sidebar').classList.remove('open');
     void openPluginDialog();
   });
-  document.getElementById('plugin-close').addEventListener('click', () => document.getElementById('plugin-dialog').close());
+  document.addEventListener('page-change', ({ detail }) => {
+    if (detail.view !== 'plugins') return;
+    error();
+    void (async () => {
+      try {
+        await refreshPlugins();
+        renderProviders();
+      } catch (err) {
+        error(err.message);
+      }
+    })();
+  });
   document.getElementById('plugin-menu').addEventListener('toggle', (event) => {
     if (event.target.open) renderOptions();
   });
@@ -246,13 +308,6 @@ export function initPlugins(dependencies) {
 }
 
 export async function openPluginDialog() {
-  const dialog = document.getElementById('plugin-dialog');
-  if (!dialog.open) dialog.showModal();
   error();
-  try {
-    await refreshPlugins();
-    renderProviders();
-  } catch (err) {
-    error(err.message);
-  }
+  openPage('plugins');
 }

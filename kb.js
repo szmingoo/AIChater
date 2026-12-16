@@ -231,7 +231,7 @@ export function openKnowledgeBase(store, images) {
     if (!documents.length) return '';
     const mentioned = documents.filter(({ name }) => name && query.includes(name.replace(/\.[^.]+$/, '')));
     const selected = (mentioned.length ? mentioned : documents).slice(0, 6);
-    const limit = 4500;
+    const limit = 3200;
     let used = 0;
     const blocks = [];
     for (const document of selected) {
@@ -434,7 +434,7 @@ export function openKnowledgeBase(store, images) {
         page: entry.chunk.page,
         heading: entry.chunk.heading,
         kind: entry.chunk.kind,
-        text: entry.chunk.text.slice(0, 1600),
+        text: entry.chunk.text.slice(0, 900),
         vector: Math.round(entry.vector * 1000) / 1000,
         keyword: Math.round(entry.keyword * 1000) / 1000,
         score: Math.round(entry.score * 1000) / 1000,

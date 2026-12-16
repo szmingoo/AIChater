@@ -1,22 +1,22 @@
 const apiBase = 'https://open.feishu.cn';
 const authBase = 'https://accounts.feishu.cn';
 const envKeys = ['FEISHU_APP_ID', 'FEISHU_APP_SECRET'];
+const credentialFields = [
+  { key: 'appId', label: 'App ID', env: 'FEISHU_APP_ID' },
+  { key: 'appSecret', label: 'App Secret', env: 'FEISHU_APP_SECRET', secret: true },
+];
 const scopes = [
   'offline_access', 'docx:document:readonly', 'sheets:spreadsheet:readonly',
   'bitable:app:readonly', 'wiki:wiki:readonly', 'drive:drive:readonly',
 ];
 
-function configured() {
-  return Boolean(process.env.FEISHU_APP_ID && process.env.FEISHU_APP_SECRET);
-}
-
-async function tokenRequest(body) {
+async function tokenRequest(app, body) {
   const response = await fetch(`${authBase}/oauth/v3/token`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
     body: new URLSearchParams({
-      client_id: process.env.FEISHU_APP_ID,
-      client_secret: process.env.FEISHU_APP_SECRET,
+      client_id: app.appId,
+      client_secret: app.appSecret,
       ...body,
     }),
     signal: AbortSignal.timeout(15_000),
@@ -79,12 +79,12 @@ export default {
   id: 'feishu',
   label: '飞书云文档',
   envKeys,
+  credentialFields,
   scopes,
   caveat: '需要飞书企业或团队租户的自建应用，并由管理员审批文档读取权限；应用未发布时只能访问创建者可见的文档。个人版租户是否可创建自建应用官方未确认。',
-  configured,
-  authorizeUrl({ redirectUri, state }) {
+  authorizeUrl(app, { redirectUri, state }) {
     return `${authBase}/open-apis/authen/v1/authorize?${new URLSearchParams({
-      client_id: process.env.FEISHU_APP_ID,
+      client_id: app.appId,
       response_type: 'code',
       redirect_uri: redirectUri,
       scope: scopes.join(' '),
@@ -92,11 +92,11 @@ export default {
       prompt: 'consent',
     })}`;
   },
-  exchange({ code, redirectUri }) {
-    return tokenRequest({ grant_type: 'authorization_code', code, redirect_uri: redirectUri });
+  exchange(app, { code, redirectUri }) {
+    return tokenRequest(app, { grant_type: 'authorization_code', code, redirect_uri: redirectUri });
   },
-  refresh(credentials) {
-    return tokenRequest({ grant_type: 'refresh_token', refresh_token: credentials.refreshToken });
+  refresh(app, credentials) {
+    return tokenRequest(app, { grant_type: 'refresh_token', refresh_token: credentials.refreshToken });
   },
   async account(credentials) {
     try {

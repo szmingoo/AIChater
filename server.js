@@ -24,6 +24,7 @@ const staticFiles = new Map([
   ['/api.js', ['api.js', 'text/javascript; charset=utf-8']],
   ['/kb.js', ['kb.js', 'text/javascript; charset=utf-8']],
   ['/plugins.js', ['plugins.js', 'text/javascript; charset=utf-8']],
+  ['/panel.js', ['panel.js', 'text/javascript; charset=utf-8']],
   ['/settings.js', ['settings.js', 'text/javascript; charset=utf-8']],
   ['/skills.js', ['skills.js', 'text/javascript; charset=utf-8']],
   ['/sse.js', ['sse.js', 'text/javascript; charset=utf-8']],
@@ -335,7 +336,9 @@ async function sendTurn(req, res, chatId, userId) {
       const mounted = kbScopes.length > 0 || pluginScopes.length > 0;
       if (mounted) {
         send('status', { phase: 'retrieving' });
-        const kbResult = kbScopes.length ? await kb.retrieve(prompt, kbScopes) : { items: [], strong: false };
+        const kbResult = kbScopes.length
+          ? await kb.retrieve(prompt, kbScopes, { limit: llm.contextWindow >= 16000 ? 8 : 6 })
+          : { items: [], strong: false };
         let pluginResult = { items: [], strong: false };
         if (!kbResult.strong && pluginScopes.length) pluginResult = await plugins.retrieve(prompt, pluginScopes);
         const overview = kbScopes.length > 0 && kb.wantsOverview(prompt);
@@ -348,7 +351,7 @@ async function sendTurn(req, res, chatId, userId) {
           chunkId, kbId, kbName, docId, docName, folderName, page, heading, kind, text: passage, provider, url,
         }));
         knowledgeSources = all.map((item, index) => ({
-          position: index + 1, chunkId: item.chunkId, text: String(item.text ?? '').slice(0, 1600), kind: item.kind,
+          position: index + 1, chunkId: item.chunkId, text: String(item.text ?? '').slice(0, 900), kind: item.kind,
           docName: item.docName, page: item.page, heading: item.heading, kbName: item.kbName,
           folderName: item.folderName, provider: item.provider, url: item.url,
         }));
@@ -689,7 +692,12 @@ const server = createServer(async (req, res) => {
       }
       const baseUrl = typeof body.baseUrl === 'string' && body.baseUrl.trim() ? body.baseUrl.trim() : null;
       if (!baseUrl) throw badRequest('请填写服务地址。');
-      const models = await listLlmModels({ baseUrl, apiKey });
+      let models;
+      try {
+        models = await listLlmModels({ baseUrl, apiKey });
+      } catch (error) {
+        throw Object.assign(new Error(error.message), { status: 502 });
+      }
       const model = typeof body.model === 'string' ? body.model : '';
       return json(res, 200, { models, matched: model ? models.includes(model) : null });
     }
@@ -724,12 +732,21 @@ const server = createServer(async (req, res) => {
         return json(res, 200, authorization);
       }
     }
+    if (pathname === '/api/plugins/credentials') {
+      if (req.method !== 'POST') return json(res, 405, { error: '请求方法不支持。' });
+      const body = await readJson(req);
+      return json(res, 200, plugins.saveCredentials(user.id, body.provider, body));
+    }
     const pluginRoute = pathname.match(/^\/api\/plugins\/([a-f\d-]{36})(?:\/(documents|mount))?$/);
     if (pluginRoute) {
       const connection = store.pluginConnection(user.id, pluginRoute[1]);
       if (!connection) return json(res, 404, { error: '插件连接不存在。' });
       if (req.method === 'GET' && pluginRoute[2] === 'documents') {
-        return json(res, 200, await plugins.listDocuments(user.id, connection, searchParams.get('query') ?? ''));
+        try {
+          return json(res, 200, await plugins.listDocuments(user.id, connection, searchParams.get('query') ?? ''));
+        } catch (error) {
+          throw Object.assign(new Error(error.message), { status: 502 });
+        }
       }
       if (req.method === 'GET' && !pluginRoute[2]) {
         return json(res, 200, { connection: plugins.publicConnection(connection) });

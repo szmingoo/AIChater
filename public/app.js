@@ -4,6 +4,7 @@ import { api, post } from './api.js';
 import { initKnowledge, knowledgeMounts, showPageImage } from './kb.js';
 import { initPlugins, pluginMounts } from './plugins.js';
 import { initSettings } from './settings.js';
+import { initPage } from './panel.js';
 
 const get = (id) => document.getElementById(id);
 const form = get('composer');
@@ -529,30 +530,6 @@ async function loadHistory() {
   renderHistory();
 }
 
-async function checkServices() {
-  get('refresh-status').disabled = true;
-  try {
-    const state = await (await api('/api/status')).json();
-    for (const key of ['text', 'image', 'storage']) {
-      const row = get(`${key}-service`);
-      row.dataset.state = state[key] ? 'online' : 'offline';
-      row.querySelector('small').textContent = state[key] ? '在线' : '离线';
-    }
-    get('text-service').title = state.model;
-    const knowledge = get('knowledge-service');
-    knowledge.dataset.state = state.knowledgeCount > 0 ? 'online' : 'offline';
-    knowledge.querySelector('small').textContent = state.knowledgeOnline === false ? '离线' : state.knowledgeCount ? `${state.knowledgeCount} 条` : '未导入';
-  } catch {
-    for (const key of ['text', 'image', 'storage', 'knowledge']) {
-      const row = get(`${key}-service`);
-      delete row.dataset.state;
-      row.querySelector('small').textContent = '未知';
-    }
-  } finally {
-    get('refresh-status').disabled = false;
-  }
-}
-
 form.addEventListener('submit', sendMessage);
 promptBox.addEventListener('input', updateComposer);
 promptBox.addEventListener('keydown', (event) => {
@@ -592,7 +569,6 @@ get('list-skills').addEventListener('click', (event) => {
 });
 get('new-chat').addEventListener('click', () => openConversation(null));
 get('sidebar-toggle').addEventListener('click', () => sidebar(!get('sidebar').classList.contains('open')));
-get('refresh-status').addEventListener('click', checkServices);
 get('rename-form').addEventListener('submit', (event) => { event.preventDefault(); void changeConversation(false); });
 get('ask-delete').addEventListener('click', confirmConversationDeletion);
 get('confirm-delete').addEventListener('click', () => changeConversation(true));
@@ -645,8 +621,8 @@ setInterval(async () => {
 initKnowledge({ api, post, notify: notice, refreshComposer: updateComposer });
 initPlugins({ api, post, notify: notice, refreshComposer: updateComposer });
 initSettings({ api, post, notify: notice });
+initPage();
 
-checkServices();
 try {
   const { user } = await (await api('/api/auth/session')).json();
   if (!user) location.replace('/login');

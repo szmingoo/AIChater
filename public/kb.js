@@ -1,8 +1,9 @@
+import { openPage } from './panel.js';
+
 let deps = null;
 let bases = [];
 let activeBaseId = null;
 let tree = { folders: [], documents: [] };
-let uploadFolderId = null;
 let detailId = null;
 let mounts = [];
 let timer = null;
@@ -120,7 +121,6 @@ function renderBaseList() {
   for (const base of bases) {
     const row = button(base.name, async () => {
       activeBaseId = base.id;
-      uploadFolderId = null;
       detailId = null;
       await loadTree();
       renderBaseList();
@@ -134,58 +134,21 @@ function renderTree() {
   const box = document.getElementById('kb-tree');
   box.replaceChildren();
   if (!activeBaseId) {
-    box.append(el('p', 'menu-empty', '先创建一个知识库，再上传 PDF、Word、Excel 或 CSV。'));
+    box.append(el('p', 'menu-empty', bases.length
+      ? '请选择一个知识库。'
+      : '先创建一个知识库，再上传 PDF、Word、Excel 或 CSV。'));
     return;
   }
   document.getElementById('kb-title').textContent = bases.find((base) => base.id === activeBaseId)?.name ?? '';
   const meta = bases.find((base) => base.id === activeBaseId);
   document.getElementById('kb-meta').textContent = meta ? `${meta.docCount} 份文档 · ${meta.chunkCount} 个片段` : '';
 
-  const root = el('div', `kb-folder-row${uploadFolderId === null ? ' selected' : ''}`);
-  root.append(button('未分类（根目录）', () => {
-    uploadFolderId = null;
-    renderTree();
-  }, 'kb-folder-name'));
-  root.append(el('small', '', `${activeDocs().filter((doc) => !doc.folderId).length} 份`));
+  const docs = activeDocs();
+  const root = el('div', 'kb-folder-row selected');
+  root.append(el('span', 'kb-folder-name', '未分类（根目录）'));
+  root.append(el('small', '', `${docs.length} 份`));
   box.append(root);
-  const rootDocs = activeDocs().filter((doc) => !doc.folderId);
-  for (const doc of rootDocs) box.append(renderDocument(doc, 1));
-
-  const renderFolder = (folder, depth) => {
-    const row = el('div', `kb-folder-row${uploadFolderId === folder.id ? ' selected' : ''} kb-depth-${Math.min(depth, 5)}`);
-    const name = button(folder.name, () => {
-      uploadFolderId = folder.id;
-      renderTree();
-    }, 'kb-folder-name');
-    row.append(name);
-    row.append(el('small', '', `${activeDocs().filter((doc) => doc.folderId === folder.id).length} 份`));
-    const actions = el('span', 'kb-folder-actions');
-    actions.append(button('改名', async () => {
-      const value = window.prompt('文件夹名称', folder.name);
-      if (!value?.trim()) return;
-      try {
-        await deps.post(`/api/kb/${activeBaseId}/folders/${folder.id}`, { name: value.trim() }, 'PATCH');
-        await loadTree();
-      } catch (err) {
-        error(err.message);
-      }
-    }));
-    actions.append(button('删除', async () => {
-      if (!window.confirm(`删除文件夹「${folder.name}」？其中的文档会移到根目录。`)) return;
-      try {
-        await deps.api(`/api/kb/${activeBaseId}/folders/${folder.id}`, { method: 'DELETE' });
-        if (uploadFolderId === folder.id) uploadFolderId = null;
-        await loadTree();
-      } catch (err) {
-        error(err.message);
-      }
-    }));
-    row.append(actions);
-    box.append(row);
-    for (const child of tree.folders.filter((item) => item.parentId === folder.id)) renderFolder(child, depth + 1);
-    for (const doc of activeDocs().filter((item) => item.folderId === folder.id)) box.append(renderDocument(doc, depth + 1));
-  };
-  for (const folder of tree.folders.filter((item) => !item.parentId)) renderFolder(folder, 0);
+  for (const doc of docs) box.append(renderDocument(doc, 1));
 }
 
 function renderDocument(doc, depth) {
@@ -265,11 +228,8 @@ async function loadBases() {
   bases = data.knowledgeBases;
   const previous = activeBaseId;
   if (!bases.some((base) => base.id === activeBaseId)) activeBaseId = bases[0]?.id ?? null;
-  if (previous !== activeBaseId) {
-    uploadFolderId = null;
-    detailId = null;
-  }
-  document.getElementById('kb-summary').textContent = bases.length ? `${bases.length} 个` : '';
+  if (previous !== activeBaseId) detailId = null;
+  if (bases.length) error();
   renderBaseList();
   renderOptions();
   await loadTree();
@@ -307,7 +267,6 @@ async function loadTree() {
 async function upload(files) {
   if (!activeBaseId || busy) return;
   const base = activeBaseId;
-  const folder = uploadFolderId;
   busy = true;
   error();
   try {
@@ -317,7 +276,6 @@ async function upload(files) {
         continue;
       }
       const query = new URLSearchParams({ name: file.name });
-      if (folder) query.set('folderId', folder);
       await deps.api(`/api/kb/${base}/documents?${query}`, {
         method: 'POST', headers: { 'Content-Type': 'application/octet-stream' }, body: file,
       });
@@ -350,14 +308,12 @@ export function initKnowledge(dependencies) {
     document.getElementById('sidebar').classList.remove('open');
     void openKnowledgeDialog();
   });
-  document.getElementById('kb-close').addEventListener('click', () => document.getElementById('kb-dialog').close());
-  document.getElementById('kb-dialog').addEventListener('cancel', () => {
-    if (timer) {
-      clearInterval(timer);
-      timer = null;
+  document.addEventListener('page-change', ({ detail }) => {
+    if (detail.view === 'kb') {
+      error();
+      void loadBases().catch((err) => error(err.message));
+      return;
     }
-  });
-  document.getElementById('kb-dialog').addEventListener('close', () => {
     if (timer) {
       clearInterval(timer);
       timer = null;
@@ -374,19 +330,8 @@ export function initKnowledge(dependencies) {
       error(err.message);
     }
   });
-  document.getElementById('kb-new-folder').addEventListener('click', async () => {
-    if (!activeBaseId) return error('请先创建知识库。');
-    const name = window.prompt('新文件夹名称');
-    if (!name?.trim()) return;
-    try {
-      await deps.post(`/api/kb/${activeBaseId}/folders`, { name: name.trim(), parentId: uploadFolderId });
-      await loadTree();
-    } catch (err) {
-      error(err.message);
-    }
-  });
   document.getElementById('kb-upload').addEventListener('click', () => {
-    if (!activeBaseId) return error('请先创建知识库。');
+    if (!activeBaseId) return error(bases.length ? '请选择一个知识库。' : '请先创建知识库。');
     document.getElementById('kb-file').click();
   });
   document.getElementById('kb-file').addEventListener('change', (event) => {
@@ -409,12 +354,6 @@ export function showPageImage(kbId, docId, page) {
 }
 
 export async function openKnowledgeDialog() {
-  const dialog = document.getElementById('kb-dialog');
-  if (!dialog.open) dialog.showModal();
   error();
-  try {
-    await loadBases();
-  } catch (err) {
-    error(err.message);
-  }
+  openPage('kb');
 }

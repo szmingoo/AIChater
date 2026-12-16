@@ -9,13 +9,15 @@ const defaultLlmModel = process.env.LM_STUDIO_MODEL || 'minicpm-v-4.6';
 const imageUrl = (process.env.FASTSD_URL || 'http://127.0.0.1:8178/api').replace(/\/+$/, '');
 
 function llmConfig(override) {
+  const baseUrl = (override?.baseUrl || defaultLlmUrl).replace(/\/+$/, '');
   return {
-    baseUrl: (override?.baseUrl || defaultLlmUrl).replace(/\/+$/, ''),
+    baseUrl,
     apiKey: override?.apiKey ?? defaultLlmKey,
     model: override?.model || defaultLlmModel,
     temperature: Number.isFinite(override?.temperature) ? override.temperature : null,
     contextWindow: Number.isFinite(override?.contextWindow) ? override.contextWindow : 8192,
     vision: Boolean(override?.vision),
+    local: /^https?:\/\/(?:127\.0\.0\.1|localhost|\[::1\])(?::\d+)?(?:\/|$)/i.test(baseUrl),
   };
 }
 
@@ -100,7 +102,7 @@ export async function routePrompt(prompt, history, latestImage, preferText = fal
         type: 'object', properties: { mode: { type: 'string', enum: ['text', 'generate', 'edit'] } },
         required: ['mode'], additionalProperties: false,
       } } },
-      reasoning_effort: 'none', temperature: 0, max_tokens: 192,
+      reasoning_effort: llmConfig(llm).local ? 'none' : undefined, temperature: 0, max_tokens: 192,
     }, 8000, llm);
     const result = await response.json();
     const content = result.choices?.[0]?.message?.content;
@@ -118,7 +120,7 @@ async function skillCompletion(system, input, fields, { timeout = 20_000, maxTok
     response_format: { type: 'json_schema', json_schema: { name: 'skill_result', strict: true, schema: {
       type: 'object', properties: fields, required: Object.keys(fields), additionalProperties: false,
     } } },
-    reasoning_effort: 'none', temperature: 0, max_tokens: maxTokens,
+    reasoning_effort: llmConfig(llm).local ? 'none' : undefined, temperature: 0, max_tokens: maxTokens,
   }, timeout, llm);
   const result = await response.json();
   return JSON.parse(result.choices?.[0]?.message?.content);
@@ -190,7 +192,7 @@ export async function streamChat(prompt, history, {
     instructions += '\n本轮调解话术知识库没有检索到相关条目。告诉用户资料未覆盖这类场景，自拟话术请清楚标明。';
   }
   const messages = [{ role: 'system', content: instructions }];
-  let historyBudget = Math.max(2400, Math.floor(config.contextWindow * 1.6));
+  let historyBudget = Math.max(1200, Math.floor(config.contextWindow * 0.6));
   for (const turn of history.slice().reverse()) {
     if (turn.status !== 'done') continue;
     const reply = turn.text || (turn.mode === 'edit' ? '已按这条指令编辑图片。' : '已按这条指令生成图片。');
@@ -207,7 +209,7 @@ export async function streamChat(prompt, history, {
     ] }
     : { role: 'user', content });
   const response = await lmCompletion({
-    messages, stream: true, ...((modelSources || knowledgeSources !== null) && { reasoning_effort: 'none' }),
+    messages, stream: true, ...(modelSources && config.local && { reasoning_effort: 'none' }),
   }, 300_000, llm);
   if (!response.headers.get('content-type')?.includes('text/event-stream')) {
     throw new Error('LM Studio 没有返回 SSE 数据流。');

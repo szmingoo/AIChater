@@ -1,15 +1,15 @@
 const oauthBase = 'https://docs.qq.com';
 const envKeys = ['TENCENT_DOCS_CLIENT_ID', 'TENCENT_DOCS_CLIENT_SECRET'];
+const credentialFields = [
+  { key: 'clientId', label: 'Client ID', env: 'TENCENT_DOCS_CLIENT_ID' },
+  { key: 'clientSecret', label: 'Client Secret', env: 'TENCENT_DOCS_CLIENT_SECRET', secret: true },
+];
 const scopes = ['scope.drive.readonly', 'scope.doc.readonly', 'scope.user.info.base'];
 
-function configured() {
-  return Boolean(process.env.TENCENT_DOCS_CLIENT_ID && process.env.TENCENT_DOCS_CLIENT_SECRET);
-}
-
-async function tokenRequest(params) {
+async function tokenRequest(app, params) {
   const response = await fetch(`${oauthBase}/oauth/v2/token?${new URLSearchParams({
-    client_id: process.env.TENCENT_DOCS_CLIENT_ID,
-    client_secret: process.env.TENCENT_DOCS_CLIENT_SECRET,
+    client_id: app.clientId,
+    client_secret: app.clientSecret,
     ...params,
   })}`, { signal: AbortSignal.timeout(15_000) });
   const data = await response.json().catch(() => ({}));
@@ -29,7 +29,7 @@ async function api(credentials, path) {
   const response = await fetch(`${oauthBase}${path}`, {
     headers: {
       'Access-Token': credentials.accessToken,
-      'Client-Id': process.env.TENCENT_DOCS_CLIENT_ID,
+      'Client-Id': credentials.clientId || process.env.TENCENT_DOCS_CLIENT_ID,
       'Open-Id': credentials.openId,
       'Content-Type': 'application/json',
     },
@@ -54,12 +54,12 @@ export default {
   id: 'tencent-docs',
   label: '腾讯文档',
   envKeys,
+  credentialFields,
   scopes,
   caveat: '腾讯文档开放平台目前仅面向企业主体开放 API（需对公验证、应用审核）；个人主体暂不可接入。授权回调地址必须是 HTTPS 且已加入应用白名单，本地 http 地址无法完成授权。当前连接器支持普通文档（doc）读取，表格/幻灯片需走导出接口（每日次数受限）。',
-  configured,
-  authorizeUrl({ redirectUri, state }) {
+  authorizeUrl(app, { redirectUri, state }) {
     return `${oauthBase}/oauth/v2/authorize?${new URLSearchParams({
-      client_id: process.env.TENCENT_DOCS_CLIENT_ID,
+      client_id: app.clientId,
       redirect_uri: redirectUri,
       response_type: 'code',
       scope: 'all',
@@ -67,11 +67,12 @@ export default {
       new_login: '1',
     })}`;
   },
-  exchange({ code, redirectUri }) {
-    return tokenRequest({ grant_type: 'authorization_code', code, redirect_uri: redirectUri });
+  async exchange(app, { code, redirectUri }) {
+    const credentials = await tokenRequest(app, { grant_type: 'authorization_code', code, redirect_uri: redirectUri });
+    return { ...credentials, clientId: app.clientId };
   },
-  refresh(credentials) {
-    return tokenRequest({ grant_type: 'refresh_token', refresh_token: credentials.refreshToken });
+  refresh(app, credentials) {
+    return tokenRequest(app, { grant_type: 'refresh_token', refresh_token: credentials.refreshToken });
   },
   async account(credentials) {
     try {
