@@ -1,0 +1,91 @@
+name: aichat
+# 说明：7860 的 FastSD CPU 网页已改为本机运行，双击项目根目录的 start.bat 启动（详见 README）。
+# 下面的 fastsd-api / fastsd-webui 服务保留定义但不再使用，不要用 compose up 启动它们。
+x-fastsd: &fastsd
+  image: aichat-fastsd:local
+  init: true
+  restart: unless-stopped
+  volumes:
+    - &fastsd-models
+      type: bind
+      source: ${FASTSD_MODELS_DIR:-../FastSD-CPU/models}
+      target: /models
+      read_only: true
+      bind:
+        create_host_path: false
+    - fastsd-cache:/data/huggingface
+
+services:
+  fastsd-api:
+    <<: *fastsd
+    build:
+      context: ./docker/fastsd
+      additional_contexts:
+        fastsd_source: ${FASTSD_SOURCE_DIR:-../FastSD-CPU/tools/source/fastsdcpu-main}
+    command: ["python", "-m", "uvicorn", "backend.api.web:app", "--app-dir", "src", "--host", "0.0.0.0", "--port", "8178"]
+    ports:
+      - "127.0.0.1:${FASTSD_API_PORT:-8178}:8178"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8178/api/info', timeout=3).close()"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 40s
+
+  fastsd-webui:
+    <<: *fastsd
+    pull_policy: never
+    command: ["python", "src/app.py", "--webui"]
+    ports:
+      - "127.0.0.1:${FASTSD_WEBUI_PORT:-7860}:7860"
+    volumes:
+      - *fastsd-models
+      - fastsd-cache:/data/huggingface
+      - fastsd-results:/app/results
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:7860/config', timeout=3).close()"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 40s
+
+  minio:
+    image: cgr.dev/chainguard/minio@sha256:8f5871e8b468f4495c6c25abd7823e8b41dd8e74eb3c6befc0447a22bcb24ad5
+    command: ["server", "/data", "--console-address", ":9001"]
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ACCESS_KEY:?Configure MINIO_ACCESS_KEY in .env}
+      MINIO_ROOT_PASSWORD: ${MINIO_SECRET_KEY:?Configure MINIO_SECRET_KEY in .env}
+      MINIO_BROWSER_REDIRECT_URL: http://127.0.0.1:${MINIO_CONSOLE_PORT:-9311}
+    ports:
+      - "127.0.0.1:${MINIO_API_PORT:-9310}:9000"
+      - "127.0.0.1:${MINIO_CONSOLE_PORT:-9311}:9001"
+    volumes:
+      - minio-data:/data
+    restart: unless-stopped
+
+  milvus:
+    image: milvusdb/milvus:v2.6.26
+    command: ["milvus", "run", "standalone"]
+    environment:
+      ETCD_USE_EMBED: "true"
+      ETCD_DATA_DIR: /var/lib/milvus/etcd
+      ETCD_CONFIG_PATH: /milvus/configs/embedEtcd.yaml
+      COMMON_STORAGETYPE: local
+      DEPLOY_MODE: STANDALONE
+    ports:
+      - "127.0.0.1:${MILVUS_PORT:-19530}:19530"
+    volumes:
+      - milvus-data:/var/lib/milvus
+      - ./milvus-etcd.yaml:/milvus/configs/embedEtcd.yaml:ro
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:9091/healthz"]
+      interval: 5s
+      timeout: 4s
+      retries: 20
+    restart: unless-stopped
+
+volumes:
+  fastsd-cache:
+  fastsd-results:
+  minio-data:
+  milvus-data:

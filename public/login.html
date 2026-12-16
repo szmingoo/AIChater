@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="theme-color" content="#f8f9f6">
+    <title>登录 · AIChater</title>
+    <link rel="stylesheet" href="/style.css">
+    <script type="module" src="/login.js"></script>
+  </head>
+  <body>
+    <main class="auth-page">
+      <section class="auth-card" aria-labelledby="auth-title">
+        <div class="auth-brand">
+          <div class="brand-mark" aria-hidden="true"><i></i><i></i><i></i><i></i></div>
+          <strong>AIChater</strong>
+        </div>
+        <h1 id="auth-title">登录工作台</h1>
+        <form id="auth-form" class="auth-form" method="post" action="/api/auth/login">
+          <label for="username">用户名</label>
+          <input id="username" name="username" autocomplete="username" autocapitalize="none" spellcheck="false" maxlength="64" required autofocus>
+          <label for="password">密码</label>
+          <input id="password" name="password" type="password" autocomplete="current-password" maxlength="256" required>
+          <p class="notice" id="auth-error" role="alert" hidden></p>
+          <button class="auth-submit" id="auth-submit" type="submit">登录</button>
+        </form>
+        <p class="auth-switch"><span id="auth-switch-label">还没有账号？</span> <a id="auth-switch-link" href="/login?mode=register">注册</a></p>
+      </section>
+    </main>
+  </body>
+</html>

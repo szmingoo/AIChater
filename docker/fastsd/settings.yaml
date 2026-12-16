@@ -1,0 +1,8 @@
+generated_images:
+  path: /app/results
+  save_image: false
+lcm_diffusion_setting:
+  openvino_lcm_model_id: /models/flux3-image-klein-int4-ov
+  use_openvino: true
+  use_offline_model: true
+  inference_steps: 4

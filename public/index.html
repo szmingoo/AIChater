@@ -1,0 +1,227 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="theme-color" content="#f8f9f6">
+    <title>AIChater · 本地工作台</title>
+    <link rel="stylesheet" href="/style.css">
+    <script type="module" src="/app.js"></script>
+  </head>
+  <body>
+    <div class="layout">
+      <aside id="sidebar" class="sidebar" aria-label="会话侧栏">
+        <div class="brand">
+          <div class="brand-mark" aria-hidden="true"><i></i><i></i><i></i><i></i></div>
+          <div><strong>AIChater</strong><span>本地工作台</span></div>
+        </div>
+        <button class="new-chat" id="new-chat" type="button"><span aria-hidden="true">＋</span> 新建会话</button>
+        <nav class="workspace-nav" aria-label="工作区">
+          <button class="workspace-link" id="open-settings" type="button">
+            <span aria-hidden="true">⚙</span><span>模型配置</span><small id="settings-model"></small>
+          </button>
+          <button class="workspace-link" id="open-kb" type="button">
+            <span aria-hidden="true">▤</span><span>知识库</span><small id="kb-summary"></small>
+          </button>
+          <button class="workspace-link" id="open-plugins" type="button">
+            <span aria-hidden="true">⇄</span><span>插件</span><small id="plugin-summary"></small>
+          </button>
+        </nav>
+        <nav class="history" aria-label="会话历史">
+          <h2>会话历史</h2>
+          <div id="history-list"></div>
+        </nav>
+        <div class="connections">
+          <button id="refresh-status" type="button" class="connection-heading" title="重新检查服务连接">本地服务 <span aria-hidden="true">↻</span></button>
+          <div class="service" id="text-service"><span class="dot"></span><span>LM Studio</span><small>检查中</small></div>
+          <div class="service" id="image-service"><span class="dot"></span><span>FastSD CPU</span><small>检查中</small></div>
+          <div class="service" id="storage-service"><span class="dot"></span><span>MinIO</span><small>检查中</small></div>
+          <div class="service" id="knowledge-service"><span class="dot"></span><span>调解话术</span><small>检查中</small></div>
+        </div>
+      </aside>
+
+      <main class="main">
+        <header class="header">
+          <button class="sidebar-toggle" id="sidebar-toggle" type="button" aria-label="会话侧栏" aria-controls="sidebar" aria-expanded="false">☰</button>
+          <h1 id="chat-title">新会话</h1>
+          <div class="account" id="account" hidden>
+            <span class="account-name" id="account-name" aria-label="当前登录用户名"></span>
+            <button class="action" id="logout" type="button">退出登录</button>
+          </div>
+        </header>
+
+        <div class="viewport" id="viewport">
+          <div class="empty" id="empty">
+            <div class="hero-mark brand-mark" aria-hidden="true"><i></i><i></i><i></i><i></i></div>
+            <h2>今天想做点什么？</h2>
+            <p>写一段文字，画一张图，或接着修改上一张。</p>
+            <div class="suggestions">
+              <button type="button" data-prompt="写一封简短、友好的中文会议邀请邮件。">
+                <span class="suggestion-icon text-icon" aria-hidden="true">Aa</span>
+                <span><strong>起草一封邮件</strong><small>用 LM Studio 写作</small></span><span class="suggestion-arrow" aria-hidden="true">↗</span>
+              </button>
+              <button type="button" data-prompt="生成一张红色陶瓷杯的产品照，放在白色桌面上，柔和自然光。">
+                <span class="suggestion-icon image-icon" aria-hidden="true">▧</span>
+                <span><strong>画一个红色杯子</strong><small>用 FastSD CPU 生图</small></span><span class="suggestion-arrow" aria-hidden="true">↗</span>
+              </button>
+            </div>
+          </div>
+          <div class="thread" id="thread" aria-label="对话消息" hidden></div>
+        </div>
+
+        <footer class="composer-area">
+          <p id="notice" class="notice" role="status" hidden></p>
+          <form id="composer" autocomplete="off">
+            <div class="reference" id="reference" hidden>
+              <img id="reference-image" alt="">
+              <span id="reference-label"></span>
+              <button id="clear-reference" type="button" aria-label="取消选择原图">×</button>
+            </div>
+            <div class="reference" id="skill-attachment" hidden>
+              <span id="skill-attachment-label"></span>
+              <button id="clear-skill-attachment" type="button" aria-label="移除技能附件">×</button>
+            </div>
+            <div class="mounts" id="knowledge-mounts" hidden></div>
+            <div class="mounts" id="plugin-mounts" hidden></div>
+            <label class="sr-only" for="prompt">输入消息</label>
+            <textarea id="prompt" rows="2" maxlength="6000" placeholder="发消息，或描述你想生成的图片…" required></textarea>
+            <div class="composer-tools">
+              <label class="mode" for="mode"><span aria-hidden="true">✧</span><span class="sr-only">模式</span>
+                <select id="mode">
+                  <option value="auto">自动</option>
+                  <option value="text">文字</option>
+                  <option value="generate">生图</option>
+                  <option value="edit">改图</option>
+                </select>
+              </label>
+              <details class="attachment-menu" id="knowledge-menu">
+                <summary class="action">知识库</summary>
+                <div class="attachment-options mount-options" id="knowledge-options"></div>
+              </details>
+              <details class="attachment-menu" id="plugin-menu">
+                <summary class="action">插件</summary>
+                <div class="attachment-options mount-options" id="plugin-options"></div>
+              </details>
+              <details class="attachment-menu" id="skill-menu">
+                <summary class="action">附技能包</summary>
+                <div class="attachment-options">
+                  <button class="action" id="choose-skill-file" type="button">选择文件</button>
+                  <button class="action" id="choose-skill-folder" type="button">选择文件夹</button>
+                  <button class="action" id="list-skills" type="button">查看已安装技能</button>
+                </div>
+              </details>
+              <input id="skill-file" type="file" accept=".md,.zip,.skill" hidden>
+              <input id="skill-folder" type="file" webkitdirectory multiple hidden>
+              <span class="mode-hint" id="mode-hint"></span>
+              <button class="send" id="send" type="submit" aria-label="发送消息" title="发送消息" disabled>↑</button>
+            </div>
+          </form>
+          <div class="keyboard-hint"><kbd>Enter</kbd> 发送 <span>·</span> <kbd>Shift + Enter</kbd> 换行</div>
+        </footer>
+      </main>
+    </div>
+
+    <dialog class="workspace-dialog" id="history-dialog" aria-labelledby="history-dialog-title">
+      <h2 id="history-dialog-title">会话选项</h2>
+      <form id="rename-form">
+        <label for="conversation-name">会话名称</label>
+        <input id="conversation-name" maxlength="160" required>
+        <div class="dialog-actions">
+          <button class="danger-action" id="ask-delete" type="button">删除会话</button>
+          <button class="action dialog-cancel" type="button">取消</button>
+          <button class="primary-action" type="submit">保存名称</button>
+        </div>
+      </form>
+      <div id="delete-confirmation" hidden>
+        <p id="delete-description"></p>
+        <div class="dialog-actions">
+          <button class="action dialog-cancel" type="button">取消</button>
+          <button class="danger-action confirm-delete" id="confirm-delete" type="button">确认删除</button>
+        </div>
+      </div>
+      <p class="notice dialog-notice" id="history-error" role="alert" hidden></p>
+    </dialog>
+    <dialog class="workspace-dialog kb-dialog" id="kb-dialog" aria-labelledby="kb-dialog-title">
+      <header class="dialog-head">
+        <h2 id="kb-dialog-title">知识库</h2>
+        <button class="dialog-close" id="kb-close" type="button" aria-label="关闭">×</button>
+      </header>
+      <div class="kb-layout">
+        <aside class="kb-bases">
+          <button class="primary-action block" id="kb-create-base" type="button">新建知识库</button>
+          <div id="kb-base-list"></div>
+        </aside>
+        <section class="kb-content">
+          <div class="kb-toolbar">
+            <strong id="kb-title"></strong>
+            <span id="kb-meta"></span>
+            <button class="action" id="kb-new-folder" type="button">新建文件夹</button>
+            <button class="action" id="kb-upload" type="button">上传文档</button>
+          </div>
+          <p class="field-hint">上传后会在后台完成：解析切块 → 写入向量库 → 生成摘要与目录。当前上传目标会显示在树中。</p>
+          <div class="kb-tree" id="kb-tree"></div>
+          <section class="kb-detail" id="kb-detail" hidden></section>
+        </section>
+      </div>
+      <input id="kb-file" type="file" accept=".pdf,.docx,.xlsx,.csv" multiple hidden>
+      <p class="notice dialog-notice" id="kb-error" role="alert" hidden></p>
+    </dialog>
+
+    <dialog class="workspace-dialog settings-dialog" id="settings-dialog" aria-labelledby="settings-dialog-title">
+      <header class="dialog-head">
+        <h2 id="settings-dialog-title">模型配置</h2>
+        <button class="dialog-close" id="settings-close" type="button" aria-label="关闭">×</button>
+      </header>
+      <div class="settings-layout">
+        <form class="settings-form" id="settings-form">
+          <label for="model-base-url">服务地址 <small>Base URL</small></label>
+          <input id="model-base-url" type="url" inputmode="url" placeholder="http://localhost:1234/v1" required>
+          <p class="field-hint">填写任意 OpenAI 兼容服务的地址（本地部署工具或云端服务均可），模型类型会自动识别。知识库向量仍使用 LM Studio 的嵌入模型（LM_STUDIO_EMBEDDING_MODEL）。</p>
+          <label for="model-api-key">API Key <small>本地免鉴权可留空</small></label>
+          <div class="key-row">
+            <input id="model-api-key" type="password" autocomplete="off" placeholder="输入模型服务的 API Key">
+            <button class="action" id="toggle-key" type="button" aria-label="显示或隐藏 API Key">👁</button>
+          </div>
+          <label for="model-name">模型名称</label>
+          <div class="key-row">
+            <input id="model-name" list="model-suggestions" placeholder="minicpm-v-4.6" required>
+            <button class="action" id="read-models" type="button">⟳ 读取列表</button>
+          </div>
+          <datalist id="model-suggestions"></datalist>
+          <div class="settings-grid">
+            <label for="model-temperature">温度<input id="model-temperature" type="number" min="0" max="2" step="0.1" value="0.7"></label>
+            <label for="model-context">上下文长度<input id="model-context" type="number" min="512" step="512" value="8192"></label>
+          </div>
+          <label class="check-row"><input id="model-vision" type="checkbox"> 支持视觉输入（可读取会话中的图片）</label>
+          <label class="check-row"><input id="model-default" type="checkbox" checked> 设为当前默认模型</label>
+          <div class="dialog-actions">
+            <span class="field-hint" id="settings-hint">API Key 使用本地 AES-256-GCM 加密保存。</span>
+            <button class="action" id="test-model" type="button">测试连接</button>
+            <button class="primary-action" type="submit">保存配置</button>
+          </div>
+          <p class="notice dialog-notice" id="settings-error" role="alert" hidden></p>
+        </form>
+        <aside class="settings-list">
+          <h3>模型列表</h3>
+          <div id="model-list"></div>
+        </aside>
+      </div>
+    </dialog>
+
+    <dialog class="workspace-dialog plugin-dialog" id="plugin-dialog" aria-labelledby="plugin-dialog-title">
+      <header class="dialog-head">
+        <h2 id="plugin-dialog-title">插件</h2>
+        <button class="dialog-close" id="plugin-close" type="button" aria-label="关闭">×</button>
+      </header>
+      <p class="field-hint">连接飞书云文档或腾讯文档后，可以在输入框的「插件」里勾选具体文档挂载到本轮对话，回答会带上引用。</p>
+      <div id="plugin-list"></div>
+      <section class="plugin-picker" id="plugin-documents" hidden></section>
+      <p class="notice dialog-notice" id="plugin-error" role="alert" hidden></p>
+    </dialog>
+
+    <dialog class="lightbox" id="lightbox" aria-label="查看图片">
+      <form method="dialog"><button type="submit" aria-label="关闭预览">×</button></form>
+      <img id="preview" alt="生成图片的原图预览">
+    </dialog>
+  </body>
+</html>
