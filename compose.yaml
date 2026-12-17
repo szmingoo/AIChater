@@ -1,10 +1,12 @@
 name: aichat
-# 说明：7860 的 FastSD CPU 网页已改为本机运行，双击项目根目录的 start.bat 启动（详见 README）。
+# AIChat（3190）、Milvus、MinIO 都由本文件管理；双击 start.bat 或运行 docker compose up -d 启动。
+# 7860 的 FastSD CPU 网页不放在容器里，改为本机运行，双击项目根目录的 start-fastsd.bat 启动（详见 README）。
 # 下面的 fastsd-api / fastsd-webui 服务保留定义但不再使用，不要用 compose up 启动它们。
 x-fastsd: &fastsd
   image: aichat-fastsd:local
   init: true
   restart: unless-stopped
+  profiles: ["fastsd"]
   volumes:
     - &fastsd-models
       type: bind
@@ -16,6 +18,38 @@ x-fastsd: &fastsd
     - fastsd-cache:/data/huggingface
 
 services:
+  app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: aichat-app:local
+    init: true
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:${PORT:-3190}:3190"
+    environment:
+      PORT: "3190"
+      HOST: 0.0.0.0
+      MINIO_ENDPOINT: http://minio:9000
+      MINIO_PUBLIC_ENDPOINT: http://127.0.0.1:${MINIO_API_PORT:-9310}
+      MINIO_ACCESS_KEY: ${MINIO_ACCESS_KEY:?Configure MINIO_ACCESS_KEY in .env}
+      MINIO_SECRET_KEY: ${MINIO_SECRET_KEY:?Configure MINIO_SECRET_KEY in .env}
+      MINIO_BUCKET: ${MINIO_BUCKET:-aichat-images}
+      MILVUS_URL: http://milvus:19530
+      LM_STUDIO_URL: http://host.docker.internal:1234/v1
+      LM_STUDIO_MODEL: ${LM_STUDIO_MODEL:-minicpm-v-4.6}
+      LM_STUDIO_EMBEDDING_MODEL: ${LM_STUDIO_EMBEDDING_MODEL:-text-embedding-bge-small-zh-v1.5}
+      FASTSD_URL: http://host.docker.internal:${FASTSD_API_PORT:-8178}/api
+    volumes:
+      - ./data:/app/data
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    depends_on:
+      milvus:
+        condition: service_healthy
+      minio:
+        condition: service_healthy
+
   fastsd-api:
     <<: *fastsd
     build:
@@ -61,6 +95,11 @@ services:
       - "127.0.0.1:${MINIO_CONSOLE_PORT:-9311}:9001"
     volumes:
       - minio-data:/data
+    healthcheck:
+      test: ["CMD", "/usr/bin/mc", "ready", "local"]
+      interval: 5s
+      timeout: 4s
+      retries: 20
     restart: unless-stopped
 
   milvus:

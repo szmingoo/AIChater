@@ -4,16 +4,11 @@
 
 ## 启动
 
-需要 Node.js 24 或更新版本和 Docker Desktop。在 `D:\code\AIChater` 安装依赖并启动：
+需要 Docker Desktop。双击项目根目录的 [start.bat](start.bat)（等价于 `docker compose up -d`），会启动 AIChat 应用容器（3190）、Milvus 和 MinIO；应用容器等 Milvus、MinIO 健康后自动启动，并随 Docker 引擎恢复。
 
-```powershell
-npm ci
-./start-all.ps1
-```
+本机开发时也可以先 `npm ci`，再运行 `npm start`（当前终端）或 `./start.ps1`（后台），或用 `./start-all.ps1` 依次检查 Milvus、MinIO、LM Studio、FastSD 和 AIChat。
 
-`npm start` 在当前终端运行聊天服务。在 Windows 上运行 `./start.ps1` 可把聊天服务放到后台。使用其他端口时可传入 `./start.ps1 -Port 3192`。
-
-访问 [AIChat](http://127.0.0.1:3190)。聊天使用本机的 LM Studio，生图和改图使用 Docker Desktop 中的 FastSD CPU。
+访问 [AIChat](http://127.0.0.1:3190)。聊天使用本机的 LM Studio，生图和改图使用本机的 FastSD CPU。容器里的应用通过 `host.docker.internal:1234` 访问 LM Studio，访问 FastSD 用 `host.docker.internal:8178`；在 Linux 上由 `extra_hosts` 的 `host-gateway` 提供该地址。
 
 | 服务 | 默认地址 | 模型 |
 | --- | --- | --- |
@@ -33,7 +28,7 @@ FASTSD_API_PORT=8178
 FASTSD_WEBUI_PORT=7860
 ```
 
-启用 LM Studio API 鉴权时可设置 `LM_STUDIO_API_KEY`。可通过 `CHAT_DATA_DIR` 更换 SQLite 数据目录，默认是项目内的 `data`。服务仅监听本机回环地址。
+启用 LM Studio API 鉴权时可设置 `LM_STUDIO_API_KEY`。可通过 `CHAT_DATA_DIR` 更换 SQLite 数据目录，默认是项目内的 `data`。直接运行 node 时服务只监听本机回环地址；容器里监听 `0.0.0.0`，由 Compose 映射到 `127.0.0.1:3190`。
 
 ## 一键启动和 Docker Desktop 联动
 
@@ -43,7 +38,7 @@ FASTSD_WEBUI_PORT=7860
 
 不注册开机自启的计划任务。Milvus 和 MinIO 容器声明了 `restart: unless-stopped`，Docker Desktop 启动后容器会自动恢复，不需要额外脚本。想连本机 LM Studio、FastSD CPU 和 AIChat 一起检查并启动时，运行 `./start-all.ps1`。
 
-7860 的 FastSD CPU 网页改为**本机运行**，不再使用 Docker：双击项目根目录的 [start.bat](start.bat) 即可启动（等价于用 `d:\code\FastSD-CPU\tools\env` 的 Python 在 `tools\source\fastsdcpu-main` 下执行 `src\app.py -w`，监听 `127.0.0.1:7860`，端口已占用时不会重复启动）。日志写入 `data\fastsd-webui.log`。`compose.yaml` 里 `fastsd-api`、`fastsd-webui` 的服务定义保留但已不再使用，不要用 `docker compose up` 启动它们。
+7860 的 FastSD CPU 网页改为**本机运行**，不再使用 Docker：双击项目根目录的 [start-fastsd.bat](start-fastsd.bat) 即可启动（等价于用 `d:\code\FastSD-CPU\tools\env` 的 Python 在 `tools\source\fastsdcpu-main` 下执行 `src\app.py -w`，监听 `127.0.0.1:7860`，端口已占用时不会重复启动）。日志写入 `data\fastsd-webui.log`。`compose.yaml` 里 `fastsd-api`、`fastsd-webui` 的服务定义保留但已不再使用，不要用 `docker compose up` 启动它们。
 
 启动记录在 `data/startup.log`，AIChat 输出在 `data/server*.log`。可运行 `docker compose logs fastsd-api fastsd-webui` 查看 FastSD CPU 日志。如果移动了 LM Studio，可设置用户环境变量 `AICHAT_LM_STUDIO_EXE`。
 

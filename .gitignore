@@ -1,5 +1,6 @@
 .env
 data/
+data/secrets.key
 node_modules/
 *.log
 .trae/

@@ -1,0 +1,14 @@
+node_modules
+data
+.git
+.gitignore
+.env
+.trae
+.tmp-*
+*.log
+docker
+README.md
+start.bat
+start-fastsd.bat
+start.ps1
+start-all.ps1

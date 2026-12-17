@@ -9,18 +9,28 @@ export function openImageStorage() {
       || endpoint.username || endpoint.password) {
     throw new Error('MINIO_ENDPOINT 必须是 MinIO S3 API 的 HTTP 地址。');
   }
+  const publicEndpoint = new URL(process.env.MINIO_PUBLIC_ENDPOINT || endpoint.origin);
+  if (!['http:', 'https:'].includes(publicEndpoint.protocol) || publicEndpoint.pathname !== '/'
+      || publicEndpoint.search || publicEndpoint.hash || publicEndpoint.username || publicEndpoint.password) {
+    throw new Error('MINIO_PUBLIC_ENDPOINT 必须是 MinIO S3 API 的 HTTP 地址。');
+  }
   const { MINIO_ACCESS_KEY: accessKey, MINIO_SECRET_KEY: secretKey } = process.env;
   if (!accessKey || !secretKey) throw new Error('请在 .env 中配置 MINIO_ACCESS_KEY 和 MINIO_SECRET_KEY。');
   const Bucket = process.env.MINIO_BUCKET || 'aichat-images';
-  const client = new S3Client({
-    endpoint: endpoint.origin,
-    region: 'us-east-1',
-    forcePathStyle: true,
-    credentials: { accessKeyId: accessKey, secretAccessKey: secretKey },
-    maxAttempts: 2,
-    requestChecksumCalculation: 'WHEN_REQUIRED',
-    responseChecksumValidation: 'WHEN_REQUIRED',
-  });
+  function createClient(origin) {
+    return new S3Client({
+      endpoint: origin,
+      region: 'us-east-1',
+      forcePathStyle: true,
+      credentials: { accessKeyId: accessKey, secretAccessKey: secretKey },
+      maxAttempts: 2,
+      requestChecksumCalculation: 'WHEN_REQUIRED',
+      responseChecksumValidation: 'WHEN_REQUIRED',
+    });
+  }
+  const client = createClient(endpoint.origin);
+  // 浏览器通过宿主机地址下载图片，签名必须使用对外地址而不是容器内的服务名。
+  const signingClient = publicEndpoint.origin === endpoint.origin ? client : createClient(publicEndpoint.origin);
   let bucketCheck;
 
   function send(command) {
@@ -50,11 +60,11 @@ export function openImageStorage() {
 
   function url(Key, downloadName) {
     const ResponseContentDisposition = downloadName ? `attachment; filename="${downloadName}"` : undefined;
-    return getSignedUrl(client, new GetObjectCommand({ Bucket, Key, ResponseContentDisposition }), { expiresIn: signedSeconds });
+    return getSignedUrl(signingClient, new GetObjectCommand({ Bucket, Key, ResponseContentDisposition }), { expiresIn: signedSeconds });
   }
 
   return {
-    origin: endpoint.origin,
+    origin: publicEndpoint.origin,
     ready,
     async online() {
       try {
