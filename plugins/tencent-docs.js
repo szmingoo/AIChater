@@ -84,6 +84,21 @@ export default {
       return '';
     }
   },
+  async test(app, credentials) {
+    if (!credentials?.accessToken) {
+      throw new Error('腾讯文档的应用凭据无法单独校验：请先点「连接并授权」完成一次用户授权，再测试即可读取账号信息。');
+    }
+    const response = await fetch(`${oauthBase}/oauth/v2/userinfo?access_token=${encodeURIComponent(credentials.accessToken)}`,
+      { signal: AbortSignal.timeout(15_000) });
+    const data = await response.json().catch(() => ({}));
+    const nick = data.nick ?? data.nickname ?? '';
+    if (!response.ok || (data.ret !== undefined && data.ret !== 0) || !nick) {
+      const reason = data.msg || data.message || '未返回账号信息，可能是访问令牌已过期。';
+      throw new Error(`腾讯文档接口返回 HTTP ${response.status}${data.ret ? `（ret ${data.ret}）` : ''}：${reason}`);
+    }
+    const openId = credentials.openId || data.openId || '';
+    return { account: `账号 ${nick}`, detail: `用户授权有效${openId ? `，Open ID ${openId}` : ''}` };
+  },
   async listDocuments(credentials, query = '') {
     const data = query.trim()
       ? await api(credentials, `/openapi/drive/v2/search?${new URLSearchParams({

@@ -565,12 +565,7 @@ const server = createServer(async (req, res) => {
         return json(res, 200, { knowledgeBase: store.updateKnowledgeBase(base.id, user.id, { name, description }) });
       }
       if (req.method === 'DELETE') {
-        const keys = store.deleteKnowledgeBase(base.id, user.id);
-        if (!keys) return json(res, 404, { error: '知识库不存在。' });
-        await kb.removeKnowledgeBase(base.id).catch((error) => console.error(error.message));
-        store.queueObjectDeletions(keys);
-        res.writeHead(204, { 'Cache-Control': 'no-store' });
-        return res.end();
+        return json(res, 202, { knowledgeBase: kb.deleteKnowledgeBase(base, user.id) });
       }
     }
     const folderRoute = pathname.match(/^\/api\/kb\/([a-f\d-]{36})\/folders(?:\/([a-f\d-]{36}))?$/);
@@ -610,6 +605,7 @@ const server = createServer(async (req, res) => {
       if (!base) return json(res, 404, { error: '知识库不存在。' });
       const [, , documentId, action] = documentRoute;
       if (!documentId && req.method === 'POST') {
+        if (base.status && base.status !== 'ready') throw Object.assign(new Error('知识库正在删除，暂时无法上传。'), { status: 409 });
         const name = safeFileName(searchParams.get('name'));
         const type = documentKind(name);
         if (!type) throw badRequest('仅支持 PDF、DOCX、XLSX 和 CSV 文件。');
@@ -654,12 +650,8 @@ const server = createServer(async (req, res) => {
         }
         if (req.method === 'GET') return json(res, 200, { document });
         if (req.method === 'DELETE') {
-          const keys = store.deleteKbDocument(base.id, document.id);
-          await kb.removeDocument(document).catch((error) => console.error(error.message));
-          store.queueObjectDeletions(keys ?? []);
-          store.touchKnowledgeBase(base.id);
-          res.writeHead(204, { 'Cache-Control': 'no-store' });
-          return res.end();
+          if (document.status === 'deleting') return json(res, 202, { document });
+          return json(res, 202, { document: kb.deleteDocument(document) });
         }
       }
     }
@@ -737,6 +729,14 @@ const server = createServer(async (req, res) => {
       const body = await readJson(req);
       return json(res, 200, plugins.saveCredentials(user.id, body.provider, body));
     }
+    if (req.method === 'POST' && pathname === '/api/plugins/test') {
+      const { provider } = await readJson(req);
+      try {
+        return json(res, 200, await plugins.testConnection(user.id, provider));
+      } catch (error) {
+        throw Object.assign(new Error(error.message), { status: error.status || 502 });
+      }
+    }
     const pluginRoute = pathname.match(/^\/api\/plugins\/([a-f\d-]{36})(?:\/(documents|mount))?$/);
     if (pluginRoute) {
       const connection = store.pluginConnection(user.id, pluginRoute[1]);
@@ -810,7 +810,7 @@ const server = createServer(async (req, res) => {
   }
 });
 
-server.listen(port, '127.0.0.1', () => {
+server.listen(port, process.env.HOST || '127.0.0.1', () => {
   store = openStore(dataDirectory);
   store.recoverInterruptedTurns();
   knowledge = openKnowledge();

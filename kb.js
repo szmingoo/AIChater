@@ -93,6 +93,8 @@ export function openKnowledgeBase(store, images) {
   let dimension = 0;
   let chain = Promise.resolve();
   const queued = new Set();
+  const deletingDocs = new Set();
+  const deletingBases = new Set();
 
   async function request(operation, body, timeout = 15_000) {
     let response;
@@ -268,7 +270,8 @@ export function openKnowledgeBase(store, images) {
   }
 
   async function updateReady(document, chunks, parsed, pageKeys) {
-    if (!store.kbDocumentById(document.id)) return;
+    const current = store.kbDocumentById(document.id);
+    if (!current || current.status === 'deleting' || store.knowledgeBaseStatus(document.kbId) !== 'ready') return;
     const started = Date.now();
     store.updateKbDocument(document.id, {
       status: 'embedding', stage: 'embedding', pages: parsed.pages, pageKeys, chunkCount: chunks.length,
@@ -278,7 +281,8 @@ export function openKnowledgeBase(store, images) {
       const batch = chunks.slice(offset, offset + 16);
       vectors.push(...await embedTexts(batch.map(({ heading, text }) => heading ? `${heading}\n${text}` : text)));
     }
-    if (!store.kbDocumentById(document.id)) return;
+    const afterEmbedding = store.kbDocumentById(document.id);
+    if (!afterEmbedding || afterEmbedding.status === 'deleting' || store.knowledgeBaseStatus(document.kbId) !== 'ready') return;
     await ensureCollection(vectors[0].length);
     const folderId = document.folderId ?? '';
     const records = chunks.map((chunk, index) => ({
@@ -346,8 +350,12 @@ export function openKnowledgeBase(store, images) {
 
   async function processDocument(id) {
     const document = store.kbDocumentById(id);
-    if (!document) return;
-    const alive = () => Boolean(store.kbDocumentById(id));
+    if (!document || document.status === 'deleting') return;
+    const alive = () => {
+      const current = store.kbDocumentById(id);
+      return Boolean(current) && current.status !== 'deleting' && store.knowledgeBaseStatus(current.kbId) === 'ready';
+    };
+    if (!alive()) return;
     const update = (patch) => alive() ? store.updateKbDocument(id, patch) : null;
     update({ status: 'parsing', stage: 'parsing', error: null });
     try {
@@ -382,6 +390,45 @@ export function openKnowledgeBase(store, images) {
     queued.add(id);
     chain = chain.then(() => processDocument(id)).catch((error) => console.error('知识库任务异常：', error))
       .finally(() => queued.delete(id));
+  }
+
+  async function removeDocumentJob(id) {
+    const document = store.kbDocumentById(id);
+    if (!document) return;
+    try {
+      await deleteVectors(`docId == ${JSON.stringify(id)}`);
+      store.deleteKbDocument(document.kbId, id);
+      store.touchKnowledgeBase(document.kbId);
+    } catch (error) {
+      console.error(`知识库文档删除失败：${document.name}`, error);
+      store.updateKbDocument(id, {
+        status: 'delete_error', stage: 'delete_error', error: (error.message || '删除失败。').slice(0, 700),
+      });
+    }
+  }
+
+  function enqueueDeleteDocument(id) {
+    if (deletingDocs.has(id)) return;
+    deletingDocs.add(id);
+    chain = chain.then(() => removeDocumentJob(id)).catch((error) => console.error('知识库文档删除异常：', error))
+      .finally(() => deletingDocs.delete(id));
+  }
+
+  async function removeKnowledgeBaseJob(id, userId) {
+    try {
+      await deleteVectors(`kbId == ${JSON.stringify(id)}`);
+      store.deleteKnowledgeBase(id, userId);
+    } catch (error) {
+      console.error('知识库删除失败：', error);
+      store.setKnowledgeBaseStatus(id, userId, 'delete_error', (error.message || '删除失败。').slice(0, 700));
+    }
+  }
+
+  function enqueueDeleteKnowledgeBase(id, userId) {
+    if (deletingBases.has(id)) return;
+    deletingBases.add(id);
+    chain = chain.then(() => removeKnowledgeBaseJob(id, userId)).catch((error) => console.error('知识库删除异常：', error))
+      .finally(() => deletingBases.delete(id));
   }
 
   async function retrieve(query, scopes, { limit = defaultLimit } = {}) {
@@ -448,20 +495,26 @@ export function openKnowledgeBase(store, images) {
     open() {
       store.interruptKbDocuments();
       for (const id of store.queuedKbDocuments()) enqueue(id);
+      for (const id of store.deletingKbDocuments()) enqueueDeleteDocument(id);
+      for (const base of store.deletingKnowledgeBases()) enqueueDeleteKnowledgeBase(base.id, base.userId);
     },
     enqueue,
     retry(id) {
       const document = store.kbDocumentById(id);
-      if (!document) return null;
+      if (!document || document.status !== 'error') return null;
       store.updateKbDocument(id, { status: 'queued', stage: 'waiting', error: null });
       enqueue(id);
       return store.kbDocumentById(id);
     },
-    async removeDocument(document) {
-      await deleteVectors(`docId == ${JSON.stringify(document.id)}`);
+    deleteDocument(document) {
+      store.updateKbDocument(document.id, { status: 'deleting', stage: 'deleting', error: null });
+      enqueueDeleteDocument(document.id);
+      return store.kbDocumentById(document.id);
     },
-    async removeKnowledgeBase(kbId) {
-      await deleteVectors(`kbId == ${JSON.stringify(kbId)}`);
+    deleteKnowledgeBase(base, userId) {
+      store.setKnowledgeBaseStatus(base.id, userId, 'deleting', null);
+      enqueueDeleteKnowledgeBase(base.id, userId);
+      return store.knowledgeBase(base.id, userId);
     },
     retrieve,
     wikiContext,

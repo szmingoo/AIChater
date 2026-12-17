@@ -106,6 +106,33 @@ export default {
       return '';
     }
   },
+  async test(app) {
+    const response = await fetch(`${apiBase}/open-apis/auth/v3/tenant_access_token/internal`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json; charset=utf-8' },
+      body: JSON.stringify({ app_id: app.appId, app_secret: app.appSecret }),
+      signal: AbortSignal.timeout(15_000),
+    });
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok || data.code !== 0 || !data.tenant_access_token) {
+      const reason = data.msg || data.message || data.error_description || '应用凭据未被飞书接受。';
+      throw new Error(`飞书接口返回 HTTP ${response.status}${data.code ? `（错误码 ${data.code}）` : ''}：${reason}`);
+    }
+    const minutes = Math.round(Number(data.expire || 7200) / 60);
+    try {
+      const info = await api({ accessToken: data.tenant_access_token }, '/open-apis/tenant/v2/tenant/query');
+      const tenant = info.tenant?.name;
+      return {
+        account: tenant ? `租户 ${tenant}` : `App ID ${app.appId}`,
+        detail: `tenant_access_token 校验通过，有效期约 ${minutes} 分钟`,
+      };
+    } catch (error) {
+      return {
+        account: `App ID ${app.appId}`,
+        detail: `tenant_access_token 获取成功，租户信息读取失败：${error.message}`,
+      };
+    }
+  },
   async listDocuments(credentials, query = '') {
     if (query.trim()) {
       const data = await api(credentials, '/open-apis/suite/docs-api/search/object', {

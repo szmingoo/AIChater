@@ -162,6 +162,9 @@ export function openStore(directory) {
     db.exec('ALTER TABLE conversations ADD COLUMN user_id TEXT REFERENCES users(id)');
   }
   db.exec('CREATE INDEX IF NOT EXISTS conversations_by_user ON conversations(user_id, updated_at DESC)');
+  const kbColumns = new Set(db.prepare('PRAGMA table_info(knowledge_bases)').all().map(({ name }) => name));
+  if (!kbColumns.has('status')) db.exec("ALTER TABLE knowledge_bases ADD COLUMN status TEXT NOT NULL DEFAULT 'ready'");
+  if (!kbColumns.has('error')) db.exec('ALTER TABLE knowledge_bases ADD COLUMN error TEXT');
   const columns = new Set(db.prepare('PRAGMA table_info(turns)').all().map(({ name }) => name));
   if (!columns.has('sources')) {
     db.exec('ALTER TABLE turns ADD COLUMN sources TEXT');
@@ -229,12 +232,16 @@ export function openStore(directory) {
     WHERE t.id = ? AND t.conversation_id = ? AND c.user_id = ? AND t.status = 'done'`);
   const saveSkillInstall = db.prepare('UPDATE turns SET skill_install = ? WHERE id = ?');
   const insertKb = db.prepare('INSERT INTO knowledge_bases (id, user_id, name, description, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)');
-  const listKbs = db.prepare(`SELECT k.id, k.name, k.description, k.created_at AS createdAt, k.updated_at AS updatedAt,
+  const listKbs = db.prepare(`SELECT k.id, k.name, k.description, k.status, k.error,
+    k.created_at AS createdAt, k.updated_at AS updatedAt,
     (SELECT COUNT(*) FROM kb_documents d WHERE d.kb_id = k.id) AS docCount,
     (SELECT COUNT(*) FROM kb_chunks c WHERE c.kb_id = k.id) AS chunkCount
     FROM knowledge_bases k WHERE k.user_id = ? ORDER BY k.updated_at DESC, k.rowid DESC`);
-  const getKb = db.prepare(`SELECT id, name, description, created_at AS createdAt, updated_at AS updatedAt
+  const getKb = db.prepare(`SELECT id, name, description, status, error, created_at AS createdAt, updated_at AS updatedAt
     FROM knowledge_bases WHERE id = ? AND user_id = ?`);
+  const getKbStatus = db.prepare('SELECT status FROM knowledge_bases WHERE id = ?');
+  const setKbStatus = db.prepare('UPDATE knowledge_bases SET status = ?, error = ?, updated_at = ? WHERE id = ? AND user_id = ?');
+  const deletingKbs = db.prepare("SELECT id, user_id AS userId FROM knowledge_bases WHERE status = 'deleting'");
   const touchKb = db.prepare('UPDATE knowledge_bases SET updated_at = ? WHERE id = ?');
   const renameKb = db.prepare('UPDATE knowledge_bases SET name = ?, description = ?, updated_at = ? WHERE id = ? AND user_id = ?');
   const deleteKb = db.prepare('DELETE FROM knowledge_bases WHERE id = ? AND user_id = ?');
@@ -258,6 +265,7 @@ export function openStore(directory) {
     status, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
   const queuedKbDocs = db.prepare(`SELECT id FROM kb_documents
     WHERE status IN ('queued', 'parsing', 'embedding', 'summarizing') ORDER BY created_at`);
+  const deletingKbDocs = db.prepare("SELECT id FROM kb_documents WHERE status = 'deleting'");
   const interruptKbDocs = db.prepare(`UPDATE kb_documents SET status = 'queued', stage = 'waiting'
     WHERE status IN ('parsing', 'embedding', 'summarizing')`);
   const removeKbDoc = db.prepare('DELETE FROM kb_documents WHERE kb_id = ? AND id = ?');
@@ -293,7 +301,7 @@ export function openStore(directory) {
     expires_at = ?, updated_at = ? WHERE id = ?`);
   const removePlugin = db.prepare('DELETE FROM plugin_connections WHERE id = ? AND user_id = ?');
   const getPluginAppCredential = db.prepare('SELECT credentials FROM plugin_app_credentials WHERE user_id = ? AND provider = ?');
-  const savePluginAppCredential = db.prepare(`INSERT INTO plugin_app_credentials (user_id, provider, credentials, updated_at)
+  const upsertPluginAppCredential = db.prepare(`INSERT INTO plugin_app_credentials (user_id, provider, credentials, updated_at)
     VALUES (?, ?, ?, ?) ON CONFLICT(user_id, provider) DO UPDATE SET credentials = excluded.credentials,
     updated_at = excluded.updated_at`);
   const removePluginAppCredential = db.prepare('DELETE FROM plugin_app_credentials WHERE user_id = ? AND provider = ?');
@@ -479,10 +487,16 @@ export function openStore(directory) {
           keys.push(...Object.values(pages));
         }
         removeKbChunks.run(id);
+        for (const key of keys) if (key) queueObject.run(key);
         deleteKb.run(id, userId);
         return keys;
       });
     },
+    knowledgeBaseStatus: (id) => getKbStatus.get(id)?.status ?? null,
+    setKnowledgeBaseStatus(id, userId, status, error = null) {
+      return setKbStatus.run(status, error, new Date().toISOString(), id, userId).changes > 0;
+    },
+    deletingKnowledgeBases: () => deletingKbs.all(),
     folders: (kbId) => listFolders.all(kbId),
     folder: (kbId, id) => getFolder.get(kbId, id) ?? null,
     createFolder(kbId, name, parentId = null) {
@@ -522,11 +536,14 @@ export function openStore(directory) {
         const document = getKbDoc.get(kbId, id);
         if (!document) return null;
         const pages = document.pageKeys ? JSON.parse(document.pageKeys) : {};
+        const keys = [document.objectKey, ...Object.values(pages)];
         removeDocChunks.run(id);
+        for (const key of keys) if (key) queueObject.run(key);
         removeKbDoc.run(kbId, id);
-        return [document.objectKey, ...Object.values(pages)];
+        return keys;
       });
     },
+    deletingKbDocuments: () => deletingKbDocs.all().map(({ id }) => id),
     queuedKbDocuments: () => queuedKbDocs.all().map(({ id }) => id),
     interruptKbDocuments: () => interruptKbDocs.run(),
     replaceKbChunks(docId, rows) {
@@ -622,7 +639,7 @@ export function openStore(directory) {
     },
     pluginAppCredential: (userId, provider) => getPluginAppCredential.get(userId, provider)?.credentials ?? null,
     savePluginAppCredential(userId, provider, credentials) {
-      savePluginAppCredential.run(userId, provider, credentials, new Date().toISOString());
+      upsertPluginAppCredential.run(userId, provider, credentials, new Date().toISOString());
     },
     deletePluginAppCredential: (userId, provider) => removePluginAppCredential.run(userId, provider).changes > 0,
     pluginDocuments: (connectionId) => pluginDocs.all(connectionId),

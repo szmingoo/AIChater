@@ -310,6 +310,31 @@ export function openPlugins(store) {
     return { items, strong: items.length > 0 && best >= 1.5 };
   }
 
+  async function testConnection(userId, providerId) {
+    const provider = providers.get(providerId);
+    if (!provider) throw invalid('未知的插件类型。');
+    const app = appCredentials(userId, provider);
+    if (!appConfigured(provider, app)) throw invalid(`请先保存 ${provider.label} 的完整应用凭据。`);
+    const connection = store.pluginConnections(userId).find(({ provider: id }) => id === provider.id);
+    let credentials = null;
+    if (connection) {
+      try {
+        credentials = readCredentials(connection);
+      } catch {
+        credentials = null;
+      }
+    }
+    const started = Date.now();
+    const result = await provider.test(app, credentials);
+    return {
+      provider: provider.id,
+      label: provider.label,
+      account: result.account,
+      detail: result.detail ?? '',
+      latencyMs: Date.now() - started,
+    };
+  }
+
   async function listDocuments(userId, connection, query = '') {
     const provider = providers.get(connection.provider);
     if (!provider) throw invalid('插件类型不受支持。');
@@ -326,6 +351,7 @@ export function openPlugins(store) {
     authorize,
     callback,
     saveCredentials,
+    testConnection,
     resolveScopes,
     retrieve,
     listDocuments,
