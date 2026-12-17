@@ -7,11 +7,12 @@ let tree = { folders: [], documents: [] };
 let detailId = null;
 let mounts = [];
 let timer = null;
+let kbVisible = false;
 let busy = false;
 
 const statusText = {
   queued: '等待解析', parsing: '解析中', embedding: '向量化中', summarizing: '生成摘要中',
-  ready: '已完成', error: '失败',
+  ready: '已完成', error: '失败', deleting: '删除中', delete_error: '删除失败',
 };
 
 function el(tag, className, value) {
@@ -26,6 +27,22 @@ function button(label, onClick, className = 'action') {
   node.type = 'button';
   node.addEventListener('click', onClick);
   return node;
+}
+
+function iconButton(title, onClick, className = 'kb-icon-action') {
+  const node = el('button', className, '×');
+  node.type = 'button';
+  node.title = title;
+  node.setAttribute('aria-label', title);
+  node.addEventListener('click', onClick);
+  return node;
+}
+
+function emptyState(title, hint) {
+  const box = el('div', 'kb-empty');
+  box.append(el('strong', '', title));
+  box.append(el('p', '', hint));
+  return box;
 }
 
 function error(message = '') {
@@ -43,7 +60,17 @@ function activeDocs() {
 }
 
 function pendingDocs() {
-  return tree.documents.some(({ status }) => ['queued', 'parsing', 'embedding', 'summarizing'].includes(status));
+  return tree.documents.some(({ status }) => ['queued', 'parsing', 'embedding', 'summarizing', 'deleting'].includes(status));
+}
+
+function syncPolling() {
+  const busy = kbVisible && (pendingDocs() || bases.some(({ status }) => status === 'deleting'));
+  if (busy) {
+    if (!timer) timer = setInterval(() => { void loadBases().catch(() => {}); }, 1800);
+  } else if (timer) {
+    clearInterval(timer);
+    timer = null;
+  }
 }
 
 function renderMounts() {
@@ -72,6 +99,7 @@ function renderOptions() {
     return;
   }
   for (const base of bases) {
+    if (base.status && base.status !== 'ready') continue;
     const row = el('div', 'mount-option');
     const label = el('label', 'mount-check');
     const check = document.createElement('input');
@@ -114,18 +142,64 @@ function renderOptions() {
   }));
 }
 
+function deleteBase(base) {
+  if (base.status === 'deleting') return;
+  const retry = base.status === 'delete_error';
+  if (!window.confirm(`${retry ? '重试删除' : '删除'}知识库「${base.name}」？其下所有文档、向量、页图与摘要会一并删除，且不可恢复。`)) return;
+  error();
+  void (async () => {
+    try {
+      await deps.api(`/api/kb/${base.id}`, { method: 'DELETE' });
+      if (activeBaseId === base.id) detailId = null;
+      await loadBases();
+    } catch (err) {
+      error(err.message);
+    }
+  })();
+}
+
+function deleteDocument(doc) {
+  if (doc.status === 'deleting') return;
+  const retry = doc.status === 'delete_error';
+  if (!window.confirm(`${retry ? '重试删除' : '删除'}文档「${doc.name}」？原文、页图、向量与摘要会一并删除，且不可恢复。`)) return;
+  error();
+  void (async () => {
+    try {
+      await deps.api(`/api/kb/${activeBaseId}/documents/${doc.id}`, { method: 'DELETE' });
+      if (detailId === doc.id) detailId = null;
+      await loadTree();
+      await loadBases();
+    } catch (err) {
+      error(err.message);
+    }
+  })();
+}
+
 function renderBaseList() {
   const list = document.getElementById('kb-base-list');
   list.replaceChildren();
   if (!bases.length) list.append(el('p', 'menu-empty', '还没有知识库'));
   for (const base of bases) {
-    const row = button(base.name, async () => {
+    const status = base.status ?? 'ready';
+    const row = el('div', `kb-base-row${base.id === activeBaseId ? ' active' : ''}${status === 'deleting' ? ' busy' : ''}`);
+    const name = button(base.name, async () => {
+      if (status === 'deleting') return;
       activeBaseId = base.id;
       detailId = null;
       await loadTree();
       renderBaseList();
     }, `kb-base${base.id === activeBaseId ? ' active' : ''}`);
-    row.title = `${base.docCount} 份文档 · ${base.chunkCount} 个片段`;
+    name.disabled = status === 'deleting';
+    name.title = `${base.name} · ${base.docCount ?? 0} 份文档`;
+    row.append(name);
+    if (status === 'deleting') {
+      row.append(el('small', 'kb-base-state', '删除中'));
+    } else if (status === 'delete_error') {
+      row.append(el('small', 'kb-base-state error', '删除失败'));
+      row.append(iconButton('重试删除这个知识库', () => deleteBase(base)));
+    } else {
+      row.append(iconButton(`删除知识库「${base.name}」`, () => deleteBase(base)));
+    }
     list.append(row);
   }
 }
@@ -133,21 +207,21 @@ function renderBaseList() {
 function renderTree() {
   const box = document.getElementById('kb-tree');
   box.replaceChildren();
+  const active = bases.find((base) => base.id === activeBaseId) ?? null;
+  document.getElementById('kb-title').textContent = active?.name ?? '';
+  document.getElementById('kb-meta').textContent = active ? `${active.docCount ?? 0} 份文档 · ${active.chunkCount ?? 0} 个片段` : '';
   if (!activeBaseId) {
-    box.append(el('p', 'menu-empty', bases.length
-      ? '请选择一个知识库。'
-      : '先创建一个知识库，再上传 PDF、Word、Excel 或 CSV。'));
+    box.append(emptyState(
+      bases.length ? '先选择一个知识库' : '还没有知识库',
+      bases.length ? '在左侧点选知识库，查看其中的文档与索引状态。' : '先在左侧创建知识库，再上传 PDF、Word、Excel 或 CSV。',
+    ));
     return;
   }
-  document.getElementById('kb-title').textContent = bases.find((base) => base.id === activeBaseId)?.name ?? '';
-  const meta = bases.find((base) => base.id === activeBaseId);
-  document.getElementById('kb-meta').textContent = meta ? `${meta.docCount} 份文档 · ${meta.chunkCount} 个片段` : '';
-
   const docs = activeDocs();
-  const root = el('div', 'kb-folder-row selected');
-  root.append(el('span', 'kb-folder-name', '未分类（根目录）'));
-  root.append(el('small', '', `${docs.length} 份`));
-  box.append(root);
+  if (!docs.length) {
+    box.append(emptyState('这个知识库还没有文档', '点右上角「上传文档」添加 PDF、Word、Excel 或 CSV，解析、向量化与摘要会在后台完成。'));
+    return;
+  }
   for (const doc of docs) box.append(renderDocument(doc, 1));
 }
 
@@ -161,6 +235,7 @@ function renderDocument(doc, depth) {
   open.title = doc.name;
   row.append(open);
   const badge = el('span', `kb-badge ${doc.status}`, statusText[doc.status] ?? doc.status);
+  if (doc.error) badge.title = doc.error;
   row.append(badge);
   if (doc.status === 'ready') row.append(el('small', '', `${doc.chunkCount} 片段`));
   if (doc.status === 'error') row.append(button('重试', async () => {
@@ -170,17 +245,11 @@ function renderDocument(doc, depth) {
     } catch (err) {
       error(err.message);
     }
-  }));
-  row.append(button('删除', async () => {
-    if (!window.confirm(`删除文档「${doc.name}」及其索引？`)) return;
-    try {
-      await deps.api(`/api/kb/${activeBaseId}/documents/${doc.id}`, { method: 'DELETE' });
-      if (detailId === doc.id) detailId = null;
-      await loadTree();
-    } catch (err) {
-      error(err.message);
-    }
-  }));
+  }, 'action kb-row-action'));
+  if (doc.status !== 'deleting') {
+    row.append(iconButton(doc.status === 'delete_error' ? `重试删除「${doc.name}」` : `删除文档「${doc.name}」`,
+      () => deleteDocument(doc)));
+  }
   return row;
 }
 
@@ -230,9 +299,12 @@ async function loadBases() {
   if (!bases.some((base) => base.id === activeBaseId)) activeBaseId = bases[0]?.id ?? null;
   if (previous !== activeBaseId) detailId = null;
   if (bases.length) error();
+  mounts = mounts.filter((mount) => bases.some((base) => base.id === mount.kbId && (!base.status || base.status === 'ready')));
+  renderMounts();
   renderBaseList();
   renderOptions();
   await loadTree();
+  syncPolling();
 }
 
 async function loadTree() {
@@ -240,6 +312,7 @@ async function loadTree() {
     tree = { folders: [], documents: [] };
     renderTree();
     renderDetail();
+    syncPolling();
     return;
   }
   const data = await (await deps.api(`/api/kb/${activeBaseId}`)).json();
@@ -256,12 +329,7 @@ async function loadTree() {
   renderTree();
   renderDetail();
   renderOptions();
-  if (pendingDocs()) {
-    if (!timer) timer = setInterval(() => { void loadTree().catch(() => {}); }, 2500);
-  } else if (timer) {
-    clearInterval(timer);
-    timer = null;
-  }
+  syncPolling();
 }
 
 async function upload(files) {
@@ -309,15 +377,13 @@ export function initKnowledge(dependencies) {
     void openKnowledgeDialog();
   });
   document.addEventListener('page-change', ({ detail }) => {
-    if (detail.view === 'kb') {
+    kbVisible = detail.view === 'kb';
+    if (kbVisible) {
       error();
       void loadBases().catch((err) => error(err.message));
       return;
     }
-    if (timer) {
-      clearInterval(timer);
-      timer = null;
-    }
+    syncPolling();
   });
   document.getElementById('kb-create-base').addEventListener('click', async () => {
     const name = window.prompt('新知识库名称');

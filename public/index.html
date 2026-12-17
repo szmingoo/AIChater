@@ -5,8 +5,8 @@
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <meta name="theme-color" content="#f8f9f6">
     <title>AIChater · 本地工作台</title>
-    <link rel="stylesheet" href="/style.css">
-    <script type="module" src="/app.js"></script>
+    <link rel="stylesheet" href="/style.css?v=20261217c">
+    <script type="module" src="/app.js?v=20261217c"></script>
   </head>
   <body>
     <div class="layout">
@@ -121,13 +121,15 @@
         <div class="page-body">
           <div class="kb-layout">
             <aside class="kb-bases">
-              <button class="primary-action block" id="kb-create-base" type="button">新建知识库</button>
+              <button class="primary-action block" id="kb-create-base" type="button">＋ 新建知识库</button>
               <div id="kb-base-list"></div>
             </aside>
             <section class="kb-content">
               <div class="kb-toolbar">
-                <strong id="kb-title"></strong>
-                <span id="kb-meta"></span>
+                <div class="kb-head-info">
+                  <strong id="kb-title"></strong>
+                  <span id="kb-meta"></span>
+                </div>
                 <button class="action" id="kb-upload" type="button">上传文档</button>
               </div>
               <p class="field-hint">上传后会在后台完成：解析切块 → 写入向量库 → 生成摘要与目录。</p>
@@ -144,11 +146,13 @@
           <button class="page-back" data-page-close type="button">← 返回聊天</button>
           <h2>插件</h2>
         </header>
-        <div class="page-body">
-          <p class="field-hint">填写并保存应用凭据后连接飞书或腾讯文档，即可在输入框的「插件」中挂载文档并引用。</p>
-          <div id="plugin-list"></div>
-          <section class="plugin-picker" id="plugin-documents" hidden></section>
-          <p class="notice dialog-notice" id="plugin-error" role="alert" hidden></p>
+        <div class="page-body plugin-page">
+          <div class="plugin-scroll">
+            <p class="field-hint">填写并保存应用凭据后连接飞书或腾讯文档，即可在输入框的「插件」中挂载文档并引用。</p>
+            <div id="plugin-list"></div>
+            <section class="plugin-picker" id="plugin-documents" hidden></section>
+            <p class="notice dialog-notice" id="plugin-error" role="alert" hidden></p>
+          </div>
         </div>
       </section>
       <section class="workspace-page" id="page-settings" hidden aria-label="模型配置">
@@ -156,28 +160,39 @@
           <button class="page-back" data-page-close type="button">← 返回聊天</button>
           <h2>模型配置</h2>
         </header>
-        <div class="page-body">
-          <div class="settings-layout">
+        <div class="page-body settings-page">
+          <div class="settings-card">
             <form class="settings-form" id="settings-form">
-              <label for="model-base-url">服务地址 <small>Base URL</small></label>
-              <input id="model-base-url" type="url" inputmode="url" placeholder="http://localhost:1234/v1" required>
-              <label for="model-api-key">API Key <small>本地免鉴权可留空</small></label>
-              <div class="key-row">
-                <input id="model-api-key" type="password" autocomplete="off" placeholder="输入模型服务的 API Key">
-                <button class="action" id="toggle-key" type="button" aria-label="显示或隐藏 API Key">👁</button>
-              </div>
-              <label for="model-name">模型名称</label>
-              <div class="key-row">
-                <input id="model-name" list="model-suggestions" placeholder="minicpm-v-4.6" required>
-                <button class="action" id="read-models" type="button">⟳ 读取列表</button>
-              </div>
-              <datalist id="model-suggestions"></datalist>
-              <label class="check-row"><input id="model-vision" type="checkbox"> 支持视觉输入（可读取会话中的图片）</label>
-              <label class="check-row"><input id="model-default" type="checkbox" checked> 设为当前默认模型</label>
-              <div class="dialog-actions">
+              <fieldset class="settings-group">
+                <legend>连接信息</legend>
+                <label for="model-base-url">服务地址 <small>Base URL</small></label>
+                <input id="model-base-url" type="url" inputmode="url" placeholder="http://localhost:1234/v1" required>
+                <label for="model-api-key">API Key <small>本地免鉴权可留空</small></label>
+                <div class="key-row">
+                  <input id="model-api-key" type="password" autocomplete="off" placeholder="输入模型服务的 API Key">
+                  <button class="action key-toggle" id="toggle-key" type="button" aria-label="显示或隐藏 API Key">👁</button>
+                </div>
+              </fieldset>
+              <fieldset class="settings-group">
+                <legend>模型选择</legend>
+                <label for="model-name">模型名称</label>
+                <div class="key-row">
+                  <input id="model-name" list="model-suggestions" placeholder="minicpm-v-4.6" required>
+                  <button class="action" id="read-models" type="button">⟳ 读取列表</button>
+                </div>
+                <datalist id="model-suggestions"></datalist>
+                <label class="check-row"><input id="model-vision" type="checkbox"> 支持视觉输入（可读取会话中的图片）</label>
+              </fieldset>
+              <fieldset class="settings-group">
+                <legend>其他选项</legend>
+                <label class="check-row"><input id="model-default" type="checkbox" checked> 设为当前默认模型</label>
+              </fieldset>
+              <div class="settings-foot">
                 <span class="field-hint" id="settings-hint">API Key 使用本地 AES-256-GCM 加密保存。</span>
-                <button class="action" id="test-model" type="button">测试连接</button>
-                <button class="primary-action" type="submit">保存配置</button>
+                <div class="settings-buttons">
+                  <button class="action" id="test-model" type="button">测试连接</button>
+                  <button class="primary-action" type="submit">保存配置</button>
+                </div>
               </div>
               <p class="notice dialog-notice" id="settings-error" role="alert" hidden></p>
             </form>
@@ -213,3 +228,4 @@
     </dialog>
   </body>
 </html>
+

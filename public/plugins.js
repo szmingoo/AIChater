@@ -78,10 +78,24 @@ function renderOptions() {
   }));
 }
 
+const tests = new Map();
+
 function credentialSource(field) {
   if (field.source === 'env') return '已从 .env 读取';
   if (field.source === 'saved') return '已保存';
   return '';
+}
+
+function oneLine(text, limit = 30) {
+  const chars = [...String(text || '').replace(/\s+/g, ' ').trim()];
+  return chars.length > limit ? `${chars.slice(0, limit).join('')}…` : chars.join('');
+}
+
+function renderCaveat(text) {
+  const details = el('details', 'plugin-caveat');
+  details.append(el('summary', '', `限制说明：${oneLine(text)}`));
+  details.append(el('p', '', text));
+  return details;
 }
 
 function renderCredentials(provider) {
@@ -100,7 +114,7 @@ function renderCredentials(provider) {
       const row = el('div', 'key-row');
       row.append(input, button('👁', () => {
         input.type = input.type === 'password' ? 'text' : 'password';
-      }));
+      }, 'action key-toggle'));
       section.append(row);
     } else {
       input.type = 'text';
@@ -128,6 +142,37 @@ function renderCredentials(provider) {
   return section;
 }
 
+async function runTest(provider) {
+  error();
+  tests.set(provider.id, { pending: true });
+  renderProviders();
+  try {
+    const data = await (await deps.post('/api/plugins/test', { provider: provider.id })).json();
+    const parts = [data.account, data.detail].filter(Boolean);
+    tests.set(provider.id, { ok: true, text: `连接成功 · ${parts.join(' · ')} · ${data.latencyMs} ms` });
+  } catch (err) {
+    tests.set(provider.id, { ok: false, text: `连接失败：${err.message}` });
+  }
+  renderProviders();
+}
+
+function renderTest(provider) {
+  const box = el('div', 'plugin-test');
+  const state = tests.get(provider.id);
+  const actions = el('div', 'plugin-actions');
+  const test = button(state?.pending ? '测试中…' : '测试连接', () => void runTest(provider));
+  test.disabled = !provider.configured || Boolean(state?.pending);
+  test.title = provider.configured
+    ? '用已保存的凭据请求一次平台接口，不会修改已保存的配置'
+    : '请先保存应用凭据，测试连接只使用已保存的凭据';
+  actions.append(test);
+  if (!provider.configured) actions.append(el('small', '', '保存凭据后可测试'));
+  box.append(actions);
+  if (state?.pending) box.append(el('p', 'plugin-test-result', '正在请求平台接口…'));
+  else if (state?.text) box.append(el('p', `plugin-test-result ${state.ok ? 'ok' : 'fail'}`, state.text));
+  return box;
+}
+
 function renderProviders() {
   const box = document.getElementById('plugin-list');
   box.replaceChildren();
@@ -136,9 +181,10 @@ function renderProviders() {
     const head = el('div', 'plugin-card-head');
     head.append(el('strong', '', provider.label));
     const connection = connections.find((item) => item.provider === provider.id);
-    head.append(el('span', `kb-badge ${connection ? 'ready' : 'queued'}`, connection ? '已连接' : provider.configured ? '可连接' : '未配置'));
+    const badge = connection ? 'ready' : provider.configured ? '' : 'idle';
+    head.append(el('span', `kb-badge ${badge}`.trim(), connection ? '已连接' : provider.configured ? '可连接' : '未配置'));
     card.append(head);
-    if (provider.caveat) card.append(el('p', 'plugin-caveat', provider.caveat));
+    if (provider.caveat) card.append(renderCaveat(provider.caveat));
     card.append(renderCredentials(provider));
     if (connection) {
       const actions = el('div', 'plugin-actions');
@@ -163,20 +209,22 @@ function renderProviders() {
       card.append(actions);
     } else {
       const actions = el('div', 'plugin-actions');
-      const connect = button(provider.configured ? '连接并授权' : '请先保存凭据', async () => {
-        error();
-        try {
-          const { url } = await (await deps.post('/api/plugins', { provider: provider.id })).json();
-          location.href = url;
-        } catch (err) {
-          error(err.message);
-        }
-      }, provider.configured ? 'primary-action' : 'action');
-      connect.disabled = !provider.configured;
-      connect.title = provider.configured ? '' : '填写并保存应用凭据后才能连接';
-      actions.append(connect);
+      if (provider.configured) {
+        actions.append(button('连接并授权', async () => {
+          error();
+          try {
+            const { url } = await (await deps.post('/api/plugins', { provider: provider.id })).json();
+            location.href = url;
+          } catch (err) {
+            error(err.message);
+          }
+        }, 'primary-action'));
+      } else {
+        actions.append(el('small', '', '保存应用凭据后即可连接并授权。'));
+      }
       card.append(actions);
     }
+    card.append(renderTest(provider));
     box.append(card);
   }
   renderDocumentPicker();
