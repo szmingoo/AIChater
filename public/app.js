@@ -4,7 +4,7 @@ import { api, post } from './api.js';
 import { initKnowledge, knowledgeMounts, showPageImage } from './kb.js';
 import { initPlugins, pluginMounts } from './plugins.js';
 import { initSettings } from './settings.js';
-import { initPage } from './panel.js';
+import { initPage, showChat } from './panel.js';
 
 const get = (id) => document.getElementById(id);
 const form = get('composer');
@@ -388,6 +388,7 @@ async function loadConversation(id, forceScroll = false) {
 async function openConversation(id) {
   if (!currentUser || creating) return;
   const current = ++revision;
+  showChat();
   activeId = id;
   localStorage.setItem(`aichat:conversation:${currentUser.id}`, id || '');
   turns = [];
