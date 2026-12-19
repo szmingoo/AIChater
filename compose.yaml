@@ -39,6 +39,8 @@ services:
       LM_STUDIO_URL: http://host.docker.internal:1234/v1
       LM_STUDIO_MODEL: ${LM_STUDIO_MODEL:-minicpm-v-4.6}
       LM_STUDIO_EMBEDDING_MODEL: ${LM_STUDIO_EMBEDDING_MODEL:-text-embedding-bge-small-zh-v1.5}
+      AICHAT_EVALUATION_TOKEN: ${AICHAT_EVALUATION_TOKEN:-}
+      AICHAT_EVALUATION_HOSTS: ${AICHAT_EVALUATION_HOSTS:-localhost,127.0.0.1,host.docker.internal}
       FASTSD_URL: http://host.docker.internal:${FASTSD_API_PORT:-8178}/api
     volumes:
       - ./data:/app/data

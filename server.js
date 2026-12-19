@@ -1,7 +1,7 @@
 import { createServer } from 'node:http';
-import { randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
-import { beginSession, credentials, endSession, hashPassword, sessionHash, verifyPassword } from './auth.js';
+import { beginSession, credentials, endSession, hasEvaluationToken, hashPassword, sessionHash, verifyPassword } from './auth.js';
 import { openStore } from './store.js';
 import { openImageStorage } from './images.js';
 import {
@@ -16,6 +16,18 @@ import { openPlugins } from './plugins/index.js';
 import { decryptSecret, encryptSecret } from './secrets.js';
 
 const port = Number(process.env.PORT || 3190);
+const browserHosts = new Set(['localhost', '127.0.0.1']);
+const evaluationHosts = new Set((process.env.AICHAT_EVALUATION_HOSTS ?? 'localhost,127.0.0.1,host.docker.internal')
+  .toLowerCase().split(',').map((host) => host.trim()).filter(Boolean));
+const evaluationToken = process.env.AICHAT_EVALUATION_TOKEN ?? '';
+if (evaluationToken && !/^[A-Za-z0-9_-]{32,128}$/.test(evaluationToken)) {
+  throw new Error('AICHAT_EVALUATION_TOKEN 需为 32 到 128 位 URL 安全字符。');
+}
+// The leading colon keeps this identity outside the browser login username space.
+const evaluationUserKey = ':bencher-evaluation';
+const evaluationConversations = '/api/evaluation/conversations';
+const evaluationMessages = /^\/api\/evaluation\/conversations\/([a-f\d-]{36})\/messages$/;
+const evaluationImages = /^\/api\/evaluation\/images\/([a-f\d-]{36})$/;
 const staticFiles = new Map([
   ['/', ['index.html', 'text/html; charset=utf-8']],
   ['/login', ['login.html', 'text/html; charset=utf-8']],
@@ -189,6 +201,20 @@ function messageText(value) {
   return value.trim();
 }
 
+async function createConversation(req, res, userId) {
+  const { prompt } = await readJson(req);
+  const title = [...messageText(prompt).replace(/\s+/g, ' ')];
+  const shortTitle = title.length > 30 ? `${title.slice(0, 30).join('')}…` : title.join('');
+  return json(res, 201, { conversation: store.create(shortTitle, userId) });
+}
+
+async function evaluationUserId() {
+  const existing = store.user(evaluationUserKey);
+  if (existing) return existing.id;
+  const passwordHash = await hashPassword(randomBytes(32).toString('hex'));
+  return (store.createUser('Bencher 评测', evaluationUserKey, passwordHash) ?? store.user(evaluationUserKey)).id;
+}
+
 function downloadName(id) {
   return `AIChater-${id.slice(0, 8)}.jpg`;
 }
@@ -248,7 +274,7 @@ async function runSkillTurn(action, input, previous, chatId, userId, send, llm) 
   return { text: draft ? '可以编辑下面的草稿，确认后安装。' : '请确认要安装的技能。', skillInstall };
 }
 
-async function sendTurn(req, res, chatId, userId) {
+async function sendTurn(req, res, chatId, userId, { evaluation = false } = {}) {
   const { prompt: input, mode = 'auto', sourceImageId, skillBundle, skillConfirmationId, skillDraft, knowledge, plugins: pluginInput } =
     await readJson(req, skillRequestBytes);
   if (!store.conversation(chatId, userId)) return json(res, 404, { error: '会话不存在。' });
@@ -414,7 +440,12 @@ async function sendTurn(req, res, chatId, userId) {
           () => send('status', { phase: action === 'edit' ? 'editing' : 'generating' }));
         send('status', { phase: 'saving' });
         const imageKey = `images/${pending.id}.jpg`;
-        links = await imageLinks(pending.id, imageKey);
+        if (evaluation) {
+          const path = `/api/evaluation/images/${pending.id}`;
+          links = { imageUrl: path, downloadUrl: path };
+        } else {
+          links = await imageLinks(pending.id, imageKey);
+        }
         await images.put(imageKey, image);
         uploadedKey = imageKey;
         result = { imageKey, latency };
@@ -480,13 +511,38 @@ async function cleanDeletedObjects() {
 
 const server = createServer(async (req, res) => {
   try {
-    if (!['localhost', '127.0.0.1'].includes(req.headers.host?.replace(/:\d+$/, ''))) {
+    const host = req.headers.host?.replace(/:\d+$/, '').toLowerCase();
+    const { pathname, searchParams } = new URL(req.url, 'http://127.0.0.1');
+    const evaluationChat = pathname.match(evaluationMessages);
+    const evaluationImage = pathname.match(evaluationImages);
+    if (pathname === evaluationConversations || evaluationChat || evaluationImage) {
+      if (!evaluationToken) return json(res, 404, { error: '评测接口未启用。' });
+      if (!evaluationHosts.has(host) || req.headers.origin) {
+        return json(res, 403, { error: '评测请求必须通过受信任的服务地址访问。' });
+      }
+      if (!hasEvaluationToken(req, evaluationToken)) {
+        return json(res, 401, { error: '评测服务凭证无效。' }, { 'WWW-Authenticate': 'Bearer' });
+      }
+      const method = evaluationImage ? 'GET' : 'POST';
+      if (req.method !== method) return json(res, 405, { error: '评测接口不支持该方法。' }, { Allow: method });
+      const userId = await evaluationUserId();
+      if (evaluationImage) {
+        const imageKey = store.ownedImageKey(evaluationImage[1], userId);
+        if (!imageKey) return json(res, 404, { error: '图片不存在。' });
+        const image = await images.get(imageKey);
+        res.writeHead(200, { 'Content-Type': 'image/jpeg', 'Cache-Control': 'no-store',
+          'X-Content-Type-Options': 'nosniff', 'Content-Length': image.length });
+        return res.end(image);
+      }
+      if (evaluationChat) return await sendTurn(req, res, evaluationChat[1], userId, { evaluation: true });
+      return await createConversation(req, res, userId);
+    }
+    if (!browserHosts.has(host)) {
       return json(res, 403, { error: '请通过本机地址访问。' });
     }
     if (['POST', 'PATCH', 'DELETE'].includes(req.method) && req.headers.origin && req.headers.origin !== `http://${req.headers.host}`) {
       return json(res, 403, { error: '请求必须来自 AIChater 页面。' });
     }
-    const { pathname, searchParams } = new URL(req.url, 'http://127.0.0.1');
     if (req.method === 'GET' && staticFiles.has(pathname)) {
       if (pathname === '/' || pathname === '/login') {
         const signedIn = Boolean(store.session(sessionHash(req), Date.now()));
@@ -760,12 +816,7 @@ const server = createServer(async (req, res) => {
 
     if (pathname === '/api/conversations') {
       if (req.method === 'GET') return json(res, 200, { conversations: store.list(user.id) });
-      if (req.method === 'POST') {
-        const { prompt } = await readJson(req);
-        const title = [...messageText(prompt).replace(/\s+/g, ' ')];
-        const shortTitle = title.length > 30 ? `${title.slice(0, 30).join('')}…` : title.join('');
-        return json(res, 201, { conversation: store.create(shortTitle, user.id) });
-      }
+      if (req.method === 'POST') return await createConversation(req, res, user.id);
     }
     const chatRoute = pathname.match(/^\/api\/conversations\/([a-f\d-]{36})(\/messages)?$/);
     if (chatRoute) {

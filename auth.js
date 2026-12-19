@@ -35,6 +35,12 @@ export function sessionHash(req) {
   return token ? createHash('sha256').update(token).digest('hex') : null;
 }
 
+export function hasEvaluationToken(req, expected) {
+  const token = req.headers.authorization?.match(/^Bearer ([A-Za-z0-9_-]{32,128})$/i)?.[1];
+  if (!token) return false;
+  return timingSafeEqual(createHash('sha256').update(token).digest(), createHash('sha256').update(expected).digest());
+}
+
 function cookie(token, maxAge) {
   return `${cookieName}=${token}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${maxAge}`;
 }

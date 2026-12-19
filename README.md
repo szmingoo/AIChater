@@ -100,6 +100,20 @@ npm run rag:import -- 'D:/LenovoQMDownload/基层矛盾纠纷调解通用话术.
 - 同一消息接口可用 `skillBundle` 附上与 `POST /api/skills` 格式相同的技能包，`done.turn.skillInstall` 返回待确认预览。可通过 `skillConfirmationId` 指定同一会话中的预览轮次，携带编辑后的 `skillDraft` 安装生成的技能。安装成功时发出 `skill-installed` 事件，包含原预览轮次的 `turnId` 和更新后的 `skillInstall`。
 - `GET /api/images/{id}` 会重定向到新签发的 MinIO 图片链接。加上 `?download=1` 获取下载链接。
 
+### 接入 Bencher
+
+在 AIChater 和 Bencher 的本地 `.env` 配置同一个 `AICHAT_EVALUATION_TOKEN`。使用随机生成的凭证，例如 32 字节随机值的十六进制表示。设置后重启两个应用。可通过 `AICHAT_EVALUATION_HOSTS` 配置允许调用评测接口的主机名列表，默认包含 `localhost`、`127.0.0.1` 和 `host.docker.internal`。
+
+评测接口使用 `Authorization: Bearer <token>`，会话和图片归独立的评测账号所有。评测凭证的权限限于下表的接口。
+
+| 请求 | 用途 |
+| --- | --- |
+| `POST /api/evaluation/conversations` | 接收 `{"prompt":"会话名称"}`，返回 `conversation.id`。 |
+| `POST /api/evaluation/conversations/{id}/messages` | 接收与页面聊天相同的消息请求体，直接返回 SSE。 |
+| `GET /api/evaluation/images/{turnId}` | 读取评测账号生成的 JPEG。图片轮次的 `turn.imageUrl` 指向此接口。 |
+
+在 Bencher 的 AIChater 业务里，把 Bearer Token 环境变量名填为 `AICHAT_EVALUATION_TOKEN`。创建会话路径使用上表第一条，提交路径使用 `/api/evaluation/conversations/{{session.conversation.id}}/messages`。结果方式选「SSE（提交请求直接返回）」，成功和失败事件分别填 `done`、`error`。文字和图片分别映射到 `turn.text`、`turn.imageUrl`，图片编码选「同源 URL」。
+
 调解话术的 `sources` 事件包括 `sources`（检索来源）和 `modelSources`（实际交给模型的片段）。`done.turn` 和会话查询的 `turns` 同样包含这两个字段。`modelSources` 按发送给 LM Studio 的顺序排列，每项包含 `chunkId`、从 1 开始的 `position`、原始正文 `text`、`category` 和 `scenario`。片段 ID 由工作簿、工作表和片段内容生成，相同片段重新导入后 ID 一致。
 
 直接返回表内原话时，`sources` 提供带 `chunkId` 的片段，`modelSources` 为 `[]`。普通对话和升级前未记录模型片段的轮次返回 `modelSources: null`。
