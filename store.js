@@ -22,6 +22,14 @@ export function openStore(directory) {
       expires_at INTEGER NOT NULL
     );
     CREATE INDEX IF NOT EXISTS sessions_by_expiry ON sessions(expires_at);
+    CREATE TABLE IF NOT EXISTS account_evaluation_tokens (
+      user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+      token_hash TEXT NOT NULL UNIQUE
+    );
+    CREATE TABLE IF NOT EXISTS clarification_configs (
+      user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+      config TEXT NOT NULL
+    );
     CREATE TABLE IF NOT EXISTS skills (
       user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
       name TEXT NOT NULL,
@@ -57,6 +65,29 @@ export function openStore(directory) {
     CREATE INDEX IF NOT EXISTS turns_by_conversation ON turns(conversation_id);
     CREATE UNIQUE INDEX IF NOT EXISTS only_one_running_turn
       ON turns(conversation_id) WHERE status = 'running';
+    CREATE TABLE IF NOT EXISTS turn_attachments (
+      id TEXT PRIMARY KEY,
+      turn_id TEXT NOT NULL REFERENCES turns(id) ON DELETE CASCADE,
+      name TEXT NOT NULL,
+      mime TEXT NOT NULL,
+      size INTEGER NOT NULL,
+      object_key TEXT NOT NULL,
+      preview_key TEXT,
+      read_issue TEXT,
+      stored INTEGER NOT NULL DEFAULT 0
+    );
+    CREATE INDEX IF NOT EXISTS turn_attachments_by_turn ON turn_attachments(turn_id);
+    CREATE TABLE IF NOT EXISTS chat_file_uploads (
+      id TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      name TEXT NOT NULL,
+      mime TEXT NOT NULL,
+      size INTEGER NOT NULL,
+      object_key TEXT NOT NULL,
+      created_at INTEGER NOT NULL,
+      stored INTEGER NOT NULL DEFAULT 0
+    );
+    CREATE INDEX IF NOT EXISTS chat_file_uploads_by_age ON chat_file_uploads(created_at);
     CREATE TABLE IF NOT EXISTS pending_image_deletions (image_key TEXT PRIMARY KEY);
     CREATE TABLE IF NOT EXISTS knowledge_bases (
       id TEXT PRIMARY KEY,
@@ -165,6 +196,9 @@ export function openStore(directory) {
   const kbColumns = new Set(db.prepare('PRAGMA table_info(knowledge_bases)').all().map(({ name }) => name));
   if (!kbColumns.has('status')) db.exec("ALTER TABLE knowledge_bases ADD COLUMN status TEXT NOT NULL DEFAULT 'ready'");
   if (!kbColumns.has('error')) db.exec('ALTER TABLE knowledge_bases ADD COLUMN error TEXT');
+  const attachmentColumns = new Set(db.prepare('PRAGMA table_info(turn_attachments)').all().map(({ name }) => name));
+  if (!attachmentColumns.has('preview_key')) db.exec('ALTER TABLE turn_attachments ADD COLUMN preview_key TEXT');
+  if (!attachmentColumns.has('read_issue')) db.exec('ALTER TABLE turn_attachments ADD COLUMN read_issue TEXT');
   const columns = new Set(db.prepare('PRAGMA table_info(turns)').all().map(({ name }) => name));
   if (!columns.has('sources')) {
     db.exec('ALTER TABLE turns ADD COLUMN sources TEXT');
@@ -179,23 +213,56 @@ export function openStore(directory) {
   if (!columns.has('skill_install')) db.exec('ALTER TABLE turns ADD COLUMN skill_install TEXT');
   if (!columns.has('kb_scope')) db.exec('ALTER TABLE turns ADD COLUMN kb_scope TEXT');
   if (!columns.has('plugin_scope')) db.exec('ALTER TABLE turns ADD COLUMN plugin_scope TEXT');
+  if (!columns.has('clarification_state')) db.exec('ALTER TABLE turns ADD COLUMN clarification_state TEXT');
   const turnColumns = `id, prompt, mode, status, text, source_image_id AS sourceImageId,
     image_key AS imageKey, latency, error, sources, model_sources AS modelSources, skill,
     json_remove(skill_install, '$.bundle') AS skillInstall, kb_scope AS kbScope,
-    plugin_scope AS pluginScope, created_at AS createdAt`;
-  const hydrate = ({ sources, modelSources, skillInstall, kbScope, pluginScope, ...turn }) => ({
+    plugin_scope AS pluginScope, clarification_state AS clarificationState, created_at AS createdAt`;
+  const hydrate = ({ sources, modelSources, skillInstall, kbScope, pluginScope, clarificationState, ...turn }) => ({
     ...turn,
     sources: sources === null ? null : JSON.parse(sources),
     modelSources: modelSources === null ? null : JSON.parse(modelSources),
     skillInstall: skillInstall === null ? null : JSON.parse(skillInstall),
     kbScope: kbScope === null ? null : JSON.parse(kbScope),
     pluginScope: pluginScope === null ? null : JSON.parse(pluginScope),
+    ...publicClarification(clarificationState),
   });
   const getTurn = db.prepare(`SELECT ${turnColumns} FROM turns WHERE id = ?`);
   const getChat = db.prepare('SELECT id, title, updated_at AS updatedAt FROM conversations WHERE id = ? AND user_id = ?');
   const getTurns = db.prepare(`SELECT ${turnColumns} FROM turns WHERE conversation_id = ? ORDER BY rowid`);
+  const waitingTurn = db.prepare(`SELECT ${turnColumns} FROM turns WHERE conversation_id = ? AND status = 'waiting_clarification'`);
+  const pendingTurn = db.prepare(`SELECT ${turnColumns} FROM turns WHERE conversation_id = ?
+    AND status IN ('waiting_clarification', 'deferred_clarification')
+    AND json_extract(clarification_state, '$.pending.clarificationId') = ?`);
+  const setClarification = db.prepare('UPDATE turns SET status = ?, clarification_state = ? WHERE id = ? AND status = ?');
+  const getClarificationConfig = db.prepare('SELECT config FROM clarification_configs WHERE user_id = ?');
+  const saveClarificationConfig = db.prepare(`INSERT INTO clarification_configs (user_id, config) VALUES (?, ?)
+    ON CONFLICT(user_id) DO UPDATE SET config = excluded.config`);
+  const getAccountEvaluationToken = db.prepare('SELECT 1 FROM account_evaluation_tokens WHERE user_id = ?');
+  const findAccountEvaluationUser = db.prepare('SELECT user_id AS id FROM account_evaluation_tokens WHERE token_hash = ?');
+  const saveAccountEvaluationToken = db.prepare(`INSERT INTO account_evaluation_tokens (user_id, token_hash) VALUES (?, ?)
+    ON CONFLICT(user_id) DO UPDATE SET token_hash = excluded.token_hash`);
+  const removeAccountEvaluationToken = db.prepare('DELETE FROM account_evaluation_tokens WHERE user_id = ?');
   const insertTurn = db.prepare(`INSERT INTO turns (id, conversation_id, prompt, mode, kb_scope, plugin_scope, created_at)
     VALUES (?, ?, ?, ?, ?, ?, ?)`);
+  const insertAttachment = db.prepare(`INSERT INTO turn_attachments (id, turn_id, name, mime, size, object_key, stored)
+    VALUES (?, ?, ?, ?, ?, ?, ?)`);
+  const insertChatUpload = db.prepare(`INSERT INTO chat_file_uploads (id, user_id, name, mime, size, object_key, created_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?)`);
+  const readyChatUpload = db.prepare('UPDATE chat_file_uploads SET stored = 1 WHERE id = ?');
+  const getChatUpload = db.prepare(`SELECT id, name, mime, size, object_key AS objectKey
+    FROM chat_file_uploads WHERE id = ? AND user_id = ? AND stored = 1`);
+  const dropChatUpload = db.prepare('DELETE FROM chat_file_uploads WHERE id = ? AND user_id = ? RETURNING object_key AS objectKey');
+  const claimChatUpload = db.prepare(`DELETE FROM chat_file_uploads WHERE id = ? AND stored = 1
+    AND user_id = (SELECT user_id FROM conversations WHERE id = ?)`);
+  const dropExpiredChatUploads = db.prepare('DELETE FROM chat_file_uploads WHERE created_at <= ? RETURNING object_key AS objectKey');
+  const savedAttachments = db.prepare(`SELECT id, name, mime, size, preview_key AS previewKey, read_issue AS readIssue
+    FROM turn_attachments WHERE turn_id = ? AND stored = 1 ORDER BY rowid`);
+  const recordAttachmentResult = db.prepare('UPDATE turn_attachments SET preview_key = ?, read_issue = ? WHERE id = ?');
+  const markAttachmentsStored = db.prepare('UPDATE turn_attachments SET stored = 1 WHERE turn_id = ?');
+  const ownedAttachment = db.prepare(`SELECT a.name, a.mime, a.size, a.object_key AS objectKey, a.preview_key AS previewKey FROM turn_attachments a
+    JOIN turns t ON t.id = a.turn_id JOIN conversations c ON c.id = t.conversation_id
+    WHERE a.id = ? AND c.user_id = ? AND a.stored = 1`);
   const updateChat = db.prepare('UPDATE conversations SET updated_at = ? WHERE id = ?');
   const create = db.prepare('INSERT INTO conversations (id, user_id, title, updated_at) VALUES (?, ?, ?, ?)');
   const chats = db.prepare('SELECT id, title, updated_at AS updatedAt FROM conversations WHERE user_id = ? ORDER BY updated_at DESC, rowid DESC');
@@ -203,6 +270,13 @@ export function openStore(directory) {
   const runningTurn = db.prepare("SELECT 1 FROM turns WHERE conversation_id = ? AND status = 'running'");
   const queueImages = db.prepare(`INSERT OR IGNORE INTO pending_image_deletions(image_key)
     SELECT image_key FROM turns WHERE conversation_id = ? AND image_key IS NOT NULL`);
+  const queueChatAttachments = db.prepare(`INSERT OR IGNORE INTO pending_object_deletions(object_key)
+    SELECT key.value FROM turn_attachments a JOIN turns t ON t.id = a.turn_id
+    JOIN json_each(json_array(a.object_key, a.preview_key)) key WHERE t.conversation_id = ? AND key.value IS NOT NULL`);
+  const queueUnstoredAttachments = db.prepare(`INSERT OR IGNORE INTO pending_object_deletions(object_key)
+    SELECT key.value FROM turn_attachments a JOIN json_each(json_array(a.object_key, a.preview_key)) key
+    WHERE turn_id = ? AND stored = 0 AND key.value IS NOT NULL`);
+  const removeUnstoredAttachments = db.prepare('DELETE FROM turn_attachments WHERE turn_id = ? AND stored = 0');
   const deleteTurns = db.prepare('DELETE FROM turns WHERE conversation_id = ?');
   const deleteChat = db.prepare('DELETE FROM conversations WHERE id = ? AND user_id = ?');
   const queuedImages = db.prepare('SELECT image_key AS imageKey FROM pending_image_deletions ORDER BY rowid LIMIT 8');
@@ -331,6 +405,12 @@ export function openStore(directory) {
     return insertUser.run(id, username, usernameKey, passwordHash).changes ? { id, username } : null;
   }
 
+  function publicClarification(raw) {
+    if (!raw) return {};
+    const { pending, exchanges, process } = JSON.parse(raw);
+    return { clarification: pending, clarifications: exchanges, process };
+  }
+
   function writeSkills(userId, skills) {
     for (const { name, description, instructions, resources, auto } of skills) {
       installSkill.run(userId, name, description, instructions, JSON.stringify(resources), Number(auto));
@@ -399,7 +479,15 @@ export function openStore(directory) {
   return {
     close: () => db.close(),
     recoverInterruptedTurns() {
-      db.exec("UPDATE turns SET status = 'error', error = '聊天服务已重启，请重新发送这条消息。' WHERE status = 'running'");
+      transaction(() => db.exec(`
+        INSERT OR IGNORE INTO pending_object_deletions(object_key) SELECT object_key FROM chat_file_uploads WHERE stored = 0;
+        DELETE FROM chat_file_uploads WHERE stored = 0;
+        INSERT OR IGNORE INTO pending_object_deletions(object_key)
+          SELECT key.value FROM turn_attachments a JOIN json_each(json_array(a.object_key, a.preview_key)) key
+          WHERE stored = 0 AND key.value IS NOT NULL;
+        DELETE FROM turn_attachments WHERE stored = 0;
+        UPDATE turns SET status = 'error', error = '聊天服务已重启，请重新发送这条消息。' WHERE status = 'running';
+      `));
     },
     createUser,
     user: (name) => getUser.get(name),
@@ -411,6 +499,12 @@ export function openStore(directory) {
       });
     },
     session: (hash, now) => hash ? findSession.get(hash, now) ?? null : null,
+    clarificationConfig: (userId) => JSON.parse(getClarificationConfig.get(userId)?.config ?? 'null'),
+    saveClarificationConfig: (userId, config) => saveClarificationConfig.run(userId, JSON.stringify(config)),
+    hasAccountEvaluationToken: (userId) => Boolean(getAccountEvaluationToken.get(userId)),
+    accountEvaluationUser: (hash) => hash ? findAccountEvaluationUser.get(hash) ?? null : null,
+    saveAccountEvaluationToken: (userId, hash) => saveAccountEvaluationToken.run(userId, hash),
+    removeAccountEvaluationToken: (userId) => removeAccountEvaluationToken.run(userId),
     createSession(hash, userId, now, expiry, previousHash) {
       transaction(() => {
         clearExpiredSessions.run(now);
@@ -458,6 +552,7 @@ export function openStore(directory) {
         if (!getChat.get(id, userId)) return 'missing';
         if (runningTurn.get(id)) return 'running';
         queueImages.run(id);
+        queueChatAttachments.run(id);
         deleteTurns.run(id);
         deleteChat.run(id, userId);
         return 'deleted';
@@ -649,24 +744,83 @@ export function openStore(directory) {
         document.url ?? '', document.content ?? null, document.fetchedAt ?? null);
     },
     turns: (id) => getTurns.all(id).map(hydrate),
+    waitingClarification(chatId, clarificationId) {
+      const turn = clarificationId === undefined ? waitingTurn.get(chatId) : pendingTurn.get(chatId, clarificationId);
+      return turn && { turn: hydrate(turn), state: JSON.parse(turn.clarificationState) };
+    },
+    claimClarification(chatId, turnId, clarificationId, state, status = 'running') {
+      return transaction(() => {
+        const pending = pendingTurn.get(chatId, clarificationId);
+        if (pending?.id !== turnId) return null;
+        if (status === 'waiting_clarification') {
+          if (pending.status !== 'deferred_clarification' || waitingTurn.get(chatId) || runningTurn.get(chatId)) return null;
+        } else if (status !== 'cancelled') {
+          if (pending.status !== 'waiting_clarification' || runningTurn.get(chatId)) return null;
+        }
+        setClarification.run(status, JSON.stringify(state), turnId, pending.status);
+        updateChat.run(new Date().toISOString(), chatId);
+        return hydrate(getTurn.get(turnId));
+      });
+    },
+    recordClarification(turnId, state, waiting = false) {
+      setClarification.run(waiting ? 'waiting_clarification' : 'running', JSON.stringify(state), turnId, 'running');
+      return hydrate(getTurn.get(turnId));
+    },
     create(title, userId) {
       const id = randomUUID();
       create.run(id, userId, title, new Date().toISOString());
       return getChat.get(id, userId);
     },
-    begin(conversationId, prompt, mode, { kbScope = null, pluginScope = null } = {}) {
-      const id = randomUUID();
-      const now = new Date().toISOString();
-      insertTurn.run(id, conversationId, prompt, mode,
-        kbScope ? JSON.stringify(kbScope) : null, pluginScope ? JSON.stringify(pluginScope) : null, now);
-      updateChat.run(now, conversationId);
-      return hydrate(getTurn.get(id));
+    begin(conversationId, prompt, mode, { kbScope = null, pluginScope = null, attachments = [], uploads = [] } = {}) {
+      return transaction(() => {
+        if (waitingTurn.get(conversationId) || runningTurn.get(conversationId)) return null;
+        const id = randomUUID();
+        const now = new Date().toISOString();
+        insertTurn.run(id, conversationId, prompt, mode,
+          kbScope ? JSON.stringify(kbScope) : null, pluginScope ? JSON.stringify(pluginScope) : null, now);
+        for (const file of attachments) insertAttachment.run(file.id, id, file.name, file.mime, file.size, file.objectKey, 0);
+        for (const file of uploads) {
+          if (!claimChatUpload.run(file.id, conversationId).changes) {
+            throw Object.assign(new Error('附件已移除或已发送，请重新添加。'), { status: 409 });
+          }
+          insertAttachment.run(file.id, id, file.name, file.mime, file.size, file.objectKey, 1);
+        }
+        updateChat.run(now, conversationId);
+        return hydrate(getTurn.get(id));
+      });
     },
     resolve(id, mode, sourceImageId) {
       resolve.run(mode, sourceImageId, id);
     },
     recordSources(id, sources, modelSources) {
       recordSources.run(JSON.stringify(sources), JSON.stringify(modelSources), id);
+    },
+    turnAttachments: (id) => savedAttachments.all(id),
+    ownedAttachment: (id, userId) => ownedAttachment.get(id, userId),
+    chatUpload: (id, userId) => getChatUpload.get(id, userId),
+    createChatUpload(file, userId) {
+      insertChatUpload.run(file.id, userId, file.name, file.mime, file.size, file.objectKey, Date.now());
+    },
+    finishChatUpload: (id) => readyChatUpload.run(id),
+    deleteChatUpload(id, userId) {
+      return transaction(() => {
+        const file = dropChatUpload.get(id, userId);
+        if (file) queueObject.run(file.objectKey);
+        return Boolean(file);
+      });
+    },
+    expireChatUploads(before) {
+      transaction(() => {
+        for (const { objectKey } of dropExpiredChatUploads.all(before)) queueObject.run(objectKey);
+      });
+    },
+    recordAttachmentResult: (id, previewKey, readIssue) => recordAttachmentResult.run(previewKey, readIssue, id),
+    markAttachmentsStored: (id) => markAttachmentsStored.run(id),
+    discardUnstoredAttachments(id) {
+      transaction(() => {
+        queueUnstoredAttachments.run(id);
+        removeUnstoredAttachments.run(id);
+      });
     },
     finish(id, { status = 'done', text = '', imageKey = null, latency = null, error = null, skillInstall = null }) {
       finish.run(status, text, imageKey, latency, error, skillInstall ? JSON.stringify(skillInstall) : null, id);

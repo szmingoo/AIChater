@@ -14,8 +14,10 @@
   "dependencies": {
     "@aws-sdk/client-s3": "3.1189.0",
     "@aws-sdk/s3-request-presigner": "3.1189.0",
+    "@imagemagick/magick-wasm": "0.0.47",
     "@napi-rs/canvas": "0.1.80",
     "fflate": "0.8.4",
+    "file-type": "22.4.0",
     "pdfjs-dist": "4.10.38",
     "read-excel-file": "9.3.26",
     "yaml": "2.9.1"

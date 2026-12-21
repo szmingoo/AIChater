@@ -1,5 +1,6 @@
-const pages = ['kb', 'plugins', 'settings'];
-const triggers = { kb: 'open-kb', plugins: 'open-plugins', settings: 'open-settings' };
+const pages = ['kb', 'plugins', 'settings', 'clarification', 'clarification-rules'];
+const triggers = { kb: 'open-kb', plugins: 'open-plugins', settings: 'open-settings', clarification: 'open-clarification',
+  'clarification-rules': 'open-clarification-rules' };
 
 export function openPage(view) {
   if (!pages.includes(view)) return;
@@ -18,10 +19,4 @@ export function showChat() {
     document.getElementById(triggers[id]).classList.remove('active');
   }
   document.dispatchEvent(new CustomEvent('page-change', { detail: { view: null } }));
-}
-
-export function initPage() {
-  for (const button of document.querySelectorAll('[data-page-close]')) {
-    button.addEventListener('click', showChat);
-  }
 }

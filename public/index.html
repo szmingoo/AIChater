@@ -5,32 +5,35 @@
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <meta name="theme-color" content="#f8f9f6">
     <title>AIChater · 本地工作台</title>
-    <link rel="stylesheet" href="/style.css?v=20261217c">
-    <script type="module" src="/app.js?v=20261217c"></script>
+    <link rel="stylesheet" href="/style.css?v=20261220bc">
+    <script type="module" src="/app.js?v=20261220bc"></script>
   </head>
   <body>
     <div class="layout">
       <aside id="sidebar" class="sidebar" aria-label="会话侧栏">
-        <div class="brand">
-          <div class="brand-mark" aria-hidden="true"><i></i><i></i><i></i><i></i></div>
-          <div><strong>AIChater</strong><span>本地工作台</span></div>
+        <div class="sidebar-content" id="sidebar-content">
+          <div class="sidebar-top">
+            <div class="brand">
+              <div class="brand-mark" aria-hidden="true"><i></i><i></i><i></i><i></i></div>
+              <strong>AIChater</strong>
+            </div>
+            <button class="sidebar-collapse" id="sidebar-collapse" type="button" aria-label="收起侧栏" title="收起侧栏" aria-expanded="true">
+              <span class="sidebar-panel-icon" aria-hidden="true"></span>
+            </button>
+          </div>
+          <button class="new-chat" id="new-chat" type="button" title="开启新对话">
+            <span class="new-chat-icon" aria-hidden="true"></span><span class="sidebar-label">开启新对话</span>
+          </button>
+          <nav class="history" aria-label="会话历史">
+            <div id="history-list"></div>
+          </nav>
         </div>
-        <button class="new-chat" id="new-chat" type="button"><span aria-hidden="true">＋</span> 新建会话</button>
-        <nav class="workspace-nav" aria-label="工作区">
-          <button class="workspace-link" id="open-settings" type="button">
-            <span aria-hidden="true">⚙</span><span>模型配置</span>
-          </button>
-          <button class="workspace-link" id="open-kb" type="button">
-            <span aria-hidden="true">▤</span><span>知识库</span>
-          </button>
-          <button class="workspace-link" id="open-plugins" type="button">
-            <span aria-hidden="true">⇄</span><span>插件</span>
-          </button>
-        </nav>
-        <nav class="history" aria-label="会话历史">
-          <h2>会话历史</h2>
-          <div id="history-list"></div>
-        </nav>
+        <button class="account" id="account" type="button" aria-label="账号菜单" aria-haspopup="menu"
+          aria-expanded="false" popovertarget="account-menu" hidden>
+          <span class="account-avatar" aria-hidden="true"></span>
+          <span class="account-name" id="account-name"></span>
+          <span class="account-more" aria-hidden="true">⋯</span>
+        </button>
       </aside>
 
       <div class="stage">
@@ -38,10 +41,6 @@
         <header class="header">
           <button class="sidebar-toggle" id="sidebar-toggle" type="button" aria-label="会话侧栏" aria-controls="sidebar" aria-expanded="false">☰</button>
           <h1 id="chat-title">新会话</h1>
-          <div class="account" id="account" hidden>
-            <span class="account-name" id="account-name" aria-label="当前登录用户名"></span>
-            <button class="action" id="logout" type="button">退出登录</button>
-          </div>
         </header>
 
         <div class="viewport" id="viewport">
@@ -77,10 +76,11 @@
             </div>
             <div class="mounts" id="knowledge-mounts" hidden></div>
             <div class="mounts" id="plugin-mounts" hidden></div>
+            <ul id="chat-files" class="chat-files" aria-label="待发送附件" hidden></ul>
             <label class="sr-only" for="prompt">输入消息</label>
             <textarea id="prompt" rows="2" maxlength="6000" placeholder="发消息，或描述你想生成的图片…" required></textarea>
             <div class="composer-tools">
-              <label class="mode" for="mode"><span aria-hidden="true">✧</span><span class="sr-only">模式</span>
+              <label class="mode" for="mode" hidden><span aria-hidden="true">✧</span><span class="sr-only">模式</span>
                 <select id="mode">
                   <option value="auto">自动</option>
                   <option value="text">文字</option>
@@ -88,15 +88,22 @@
                   <option value="edit">改图</option>
                 </select>
               </label>
-              <details class="attachment-menu" id="knowledge-menu">
+              <div class="composer-attachment">
+                <button class="attachment-trigger" id="choose-chat-files" type="button" aria-label="上传文件" aria-describedby="chat-file-help">
+                  <span class="paperclip-icon" aria-hidden="true"></span>
+                </button>
+                <span class="attachment-tooltip" id="chat-file-help" role="tooltip"></span>
+              </div>
+              <input id="chat-file-picker" type="file" multiple hidden>
+              <details class="attachment-menu" id="knowledge-menu" hidden>
                 <summary class="action">知识库</summary>
                 <div class="attachment-options mount-options" id="knowledge-options"></div>
               </details>
-              <details class="attachment-menu" id="plugin-menu">
+              <details class="attachment-menu" id="plugin-menu" hidden>
                 <summary class="action">插件</summary>
                 <div class="attachment-options mount-options" id="plugin-options"></div>
               </details>
-              <details class="attachment-menu" id="skill-menu">
+              <details class="attachment-menu" id="skill-menu" hidden>
                 <summary class="action">附技能包</summary>
                 <div class="attachment-options">
                   <button class="action" id="choose-skill-file" type="button">选择文件</button>
@@ -106,19 +113,19 @@
               </details>
               <input id="skill-file" type="file" accept=".md,.zip,.skill" hidden>
               <input id="skill-folder" type="file" webkitdirectory multiple hidden>
-              <span class="mode-hint" id="mode-hint"></span>
-              <button class="send" id="send" type="submit" aria-label="发送消息" title="发送消息" disabled>↑</button>
+              <button class="send" id="send" type="submit" aria-label="发送消息" title="发送消息" disabled>
+                <span class="send-arrow" aria-hidden="true"></span>
+              </button>
             </div>
           </form>
-          <div class="keyboard-hint"><kbd>Enter</kbd> 发送 <span>·</span> <kbd>Shift + Enter</kbd> 换行</div>
+          <div class="keyboard-hint" id="composer-keyboard-hint"><kbd>Enter</kbd> 发送 <span>·</span> <kbd>Shift + Enter</kbd> 换行</div>
         </footer>
       </main>
       <section class="workspace-page" id="page-kb" hidden aria-label="知识库">
         <header class="page-head">
-          <button class="page-back" data-page-close type="button">← 返回聊天</button>
           <h2>知识库</h2>
         </header>
-        <div class="page-body">
+        <div class="page-body kb-page">
           <div class="kb-layout">
             <aside class="kb-bases">
               <button class="primary-action block" id="kb-create-base" type="button">＋ 新建知识库</button>
@@ -143,7 +150,6 @@
       </section>
       <section class="workspace-page" id="page-plugins" hidden aria-label="插件">
         <header class="page-head">
-          <button class="page-back" data-page-close type="button">← 返回聊天</button>
           <h2>插件</h2>
         </header>
         <div class="page-body plugin-page">
@@ -157,24 +163,21 @@
       </section>
       <section class="workspace-page" id="page-settings" hidden aria-label="模型配置">
         <header class="page-head">
-          <button class="page-back" data-page-close type="button">← 返回聊天</button>
           <h2>模型配置</h2>
         </header>
         <div class="page-body settings-page">
           <div class="settings-card">
             <form class="settings-form" id="settings-form">
-              <fieldset class="settings-group">
-                <legend>连接信息</legend>
+              <div class="settings-group">
                 <label for="model-base-url">服务地址 <small>Base URL</small></label>
                 <input id="model-base-url" type="url" inputmode="url" placeholder="http://localhost:1234/v1" required>
                 <label for="model-api-key">API Key <small>本地免鉴权可留空</small></label>
                 <div class="key-row">
                   <input id="model-api-key" type="password" autocomplete="off" placeholder="输入模型服务的 API Key">
-                  <button class="action key-toggle" id="toggle-key" type="button" aria-label="显示或隐藏 API Key">👁</button>
+                  <button class="action key-toggle" id="toggle-key" type="button" aria-label="显示或隐藏 API Key"><span aria-hidden="true">👁︎</span></button>
                 </div>
-              </fieldset>
-              <fieldset class="settings-group">
-                <legend>模型选择</legend>
+              </div>
+              <div class="settings-group">
                 <label for="model-name">模型名称</label>
                 <div class="key-row">
                   <input id="model-name" list="model-suggestions" placeholder="minicpm-v-4.6" required>
@@ -182,13 +185,9 @@
                 </div>
                 <datalist id="model-suggestions"></datalist>
                 <label class="check-row"><input id="model-vision" type="checkbox"> 支持视觉输入（可读取会话中的图片）</label>
-              </fieldset>
-              <fieldset class="settings-group">
-                <legend>其他选项</legend>
-                <label class="check-row"><input id="model-default" type="checkbox" checked> 设为当前默认模型</label>
-              </fieldset>
+              </div>
               <div class="settings-foot">
-                <span class="field-hint" id="settings-hint">API Key 使用本地 AES-256-GCM 加密保存。</span>
+                <span class="field-hint" id="settings-hint" role="status" hidden></span>
                 <div class="settings-buttons">
                   <button class="action" id="test-model" type="button">测试连接</button>
                   <button class="primary-action" type="submit">保存配置</button>
@@ -199,26 +198,93 @@
           </div>
         </div>
       </section>
+      <section class="workspace-page" id="page-clarification" hidden aria-label="澄清配置">
+        <header class="page-head">
+          <h2>澄清配置</h2>
+        </header>
+        <div class="page-body settings-page">
+          <div class="settings-card">
+            <form class="settings-form clarification-settings" id="clarification-settings"></form>
+          </div>
+        </div>
+      </section>
+      <section class="workspace-page" id="page-clarification-rules" hidden aria-label="澄清规则">
+        <header class="page-head clarification-rules-heading">
+          <h2>澄清规则</h2>
+          <div class="clarification-rule-actions" id="clarification-rules-actions"></div>
+        </header>
+        <div class="page-body clarification-rules-page">
+          <form class="settings-form clarification-settings" id="clarification-rules-form"></form>
+        </div>
+      </section>
       </div>
     </div>
 
-    <dialog class="workspace-dialog" id="history-dialog" aria-labelledby="history-dialog-title">
-      <h2 id="history-dialog-title">会话选项</h2>
-      <form id="rename-form">
-        <label for="conversation-name">会话名称</label>
-        <input id="conversation-name" maxlength="160" required>
-        <div class="dialog-actions">
-          <button class="danger-action" id="ask-delete" type="button">删除会话</button>
-          <button class="action dialog-cancel" type="button">取消</button>
-          <button class="primary-action" type="submit">保存名称</button>
+    <div class="clarification-toast" id="clarification-toast" role="status"></div>
+    <dialog class="workspace-dialog rule-import-dialog rule-record-dialog" id="rule-record-dialog" aria-labelledby="rule-record-title">
+      <form class="clarification-settings" id="rule-record-form">
+        <header class="rule-import-header">
+          <h2 id="rule-record-title"></h2>
+        </header>
+        <div class="rule-import-body">
+          <div class="clarification-rule-form" id="rule-record-fields"></div>
+          <p class="notice" id="rule-record-error" role="alert" hidden></p>
         </div>
+        <footer class="settings-buttons rule-import-footer">
+          <button class="action" id="rule-record-cancel" type="button">取消</button>
+          <button class="primary-action" id="rule-record-submit" type="submit">保存</button>
+        </footer>
       </form>
-      <div id="delete-confirmation" hidden>
-        <p id="delete-description"></p>
-        <div class="dialog-actions">
-          <button class="action dialog-cancel" type="button">取消</button>
-          <button class="danger-action confirm-delete" id="confirm-delete" type="button">确认删除</button>
+    </dialog>
+    <dialog class="workspace-dialog rule-import-dialog" id="rule-import-dialog" aria-labelledby="rule-import-title">
+      <header class="rule-import-header">
+        <h2 id="rule-import-title">导入规则</h2>
+        <button class="action" id="rule-import-close" type="button" aria-label="关闭导入">×</button>
+      </header>
+      <div class="rule-import-body">
+        <div class="rule-import-template">
+          <span class="rule-import-icon" aria-hidden="true">▤</span>
+          <div>
+            <strong>澄清规则导入模板</strong>
+            <p>每行填写一条规则，模板包含填写示例。</p>
+          </div>
+          <a class="action" href="/api/clarification/rules/template" download="澄清规则导入模板.csv">下载模板</a>
         </div>
+        <button class="rule-import-drop" id="rule-import-drop" type="button" aria-label="选择规则文件">
+          <span class="rule-import-icon" aria-hidden="true">⇧</span>
+          <strong>将文件拖到此处上传</strong>
+          <span>支持 XLSX 和 CSV，最大 2 MB</span>
+          <span class="rule-import-pick">点击选择文件</span>
+        </button>
+        <input id="rule-import-file" type="file" accept=".xlsx,.csv" hidden>
+        <p class="field-hint rule-import-filename" id="rule-import-filename" role="status" hidden></p>
+        <p class="notice" id="rule-import-error" role="alert" hidden></p>
+      </div>
+      <footer class="settings-buttons rule-import-footer">
+        <button class="action" id="rule-import-cancel" type="button">取消</button>
+        <button class="primary-action" id="rule-import-submit" type="button" disabled>导入</button>
+      </footer>
+    </dialog>
+    <div class="sidebar-menu account-menu" id="account-menu" popover role="menu" aria-label="账号与工作区">
+      <button id="open-clarification" type="button" role="menuitem"><span class="clarification-icon" aria-hidden="true"></span>澄清配置</button>
+      <button id="open-clarification-rules" type="button" role="menuitem"><span aria-hidden="true">≡</span>澄清规则</button>
+      <button id="open-settings" type="button" role="menuitem"><span aria-hidden="true">⚙</span>模型配置</button>
+      <button id="open-kb" type="button" role="menuitem"><span aria-hidden="true">▤</span>知识库</button>
+      <button id="open-plugins" type="button" role="menuitem"><span aria-hidden="true">⇄</span>插件</button>
+      <div class="account-menu-divider" role="separator"></div>
+      <button id="logout" type="button" role="menuitem"><span aria-hidden="true">↪</span>退出登录</button>
+      <p class="notice" id="account-error" role="alert" hidden></p>
+    </div>
+    <div class="sidebar-menu history-menu" id="history-menu" popover="manual" role="menu" aria-label="会话操作">
+      <button role="menuitem" type="button" id="rename-conversation"><span class="message-pencil-icon" aria-hidden="true"></span>重命名</button>
+      <button role="menuitem" type="button" id="delete-conversation"><span class="history-delete-icon" aria-hidden="true"></span>删除</button>
+    </div>
+    <dialog class="workspace-dialog history-delete-dialog" id="history-dialog" aria-labelledby="history-dialog-title" aria-describedby="delete-description">
+      <h2 id="history-dialog-title">删除后，该会话将无法恢复</h2>
+      <p id="delete-description"></p>
+      <div class="dialog-actions">
+        <button class="action" id="cancel-delete" type="button">取消</button>
+        <button class="danger-action confirm-delete" id="confirm-delete" type="button">删除会话</button>
       </div>
       <p class="notice dialog-notice" id="history-error" role="alert" hidden></p>
     </dialog>

@@ -13,7 +13,7 @@ const kinds = new Map([
 
 const softChunkChars = 600;
 const hardChunkChars = 1200;
-const sentenceEnd = /(?<=[。！？!?；;])|\n/;
+const sentenceEnd = /(?<=[。！？!?；;])|\n/g;
 
 export function documentKind(name) {
   const extension = /\.([a-z0-9]+)$/i.exec(String(name || ''))?.[1]?.toLowerCase();
@@ -68,7 +68,7 @@ function sectionList(headings) {
   return sections.filter((section) => section.title || section.blocks.length);
 }
 
-async function parsePdf(buffer, savePageImage) {
+async function parsePdf(buffer, savePageImage, shouldRenderPage) {
   const pdfjs = await import('pdfjs-dist/legacy/build/pdf.mjs');
   pdfjs.GlobalWorkerOptions.workerSrc = new URL('./node_modules/pdfjs-dist/legacy/build/pdf.worker.mjs', import.meta.url).href;
   const loading = pdfjs.getDocument({
@@ -82,7 +82,7 @@ async function parsePdf(buffer, savePageImage) {
   const warnings = [];
   const headings = [];
   const sizeWeights = new Map();
-  const pages = [];
+  let scannedPages = 0;
   for (let number = 1; number <= document.numPages; number++) {
     const page = await document.getPage(number);
     const content = await page.getTextContent();
@@ -100,8 +100,10 @@ async function parsePdf(buffer, savePageImage) {
       sizeWeights.set(size, (sizeWeights.get(size) ?? 0) + item.str.length);
     }
     const textLength = lines.reduce((sum, line) => sum + line.text.trim().length, 0);
-    pages.push({ number, textLength });
-    if (textLength < 5) warnings.push(`第 ${number} 页没有文字层，已保留页图但无法检索文字。`);
+    if (textLength < 5) {
+      scannedPages++;
+      warnings.push(`第 ${number} 页没有可检索的文字层。`);
+    }
     let bodySize = 10;
     let bestWeight = 0;
     for (const [size, weight] of sizeWeights) {
@@ -131,10 +133,11 @@ async function parsePdf(buffer, savePageImage) {
       }
     }
     flush();
-    if (number <= maxRenderedPages && savePageImage) {
+    if (number <= maxRenderedPages && savePageImage && (!shouldRenderPage || shouldRenderPage(number, textLength))) {
       try {
         const { createCanvas } = await import('@napi-rs/canvas');
-        const viewport = page.getViewport({ scale: 1.35 });
+        const { width, height } = page.getViewport({ scale: 1 });
+        const viewport = page.getViewport({ scale: Math.min(1.35, 1800 / Math.max(width, height)) });
         const canvas = createCanvas(Math.ceil(viewport.width), Math.ceil(viewport.height));
         await page.render({ canvasContext: canvas.getContext('2d'), viewport }).promise;
         await savePageImage(number, canvas.toBuffer('image/jpeg', 82));
@@ -146,10 +149,10 @@ async function parsePdf(buffer, savePageImage) {
   }
   if (document.numPages > maxRenderedPages) warnings.push(`文档共 ${document.numPages} 页，仅保留前 ${maxRenderedPages} 页的页图。`);
   await document.destroy();
-  return { pages: document.numPages, sections: sectionList(headings), warnings };
+  return { pages: document.numPages, sections: sectionList(headings), warnings, scannedPages };
 }
 
-function decodeXml(value) {
+export function decodeXml(value) {
   return String(value)
     .replace(/<w:tab\s*\/>/g, '\t')
     .replace(/<w:(?:br|cr)\s*\/>/g, '\n')
@@ -239,6 +242,7 @@ async function parseXlsx(buffer) {
     const header = rows[0].filter(Boolean).length >= 2 ? rows[0] : null;
     const bodyRows = header ? rows.slice(1) : rows;
     const blocks = [];
+    if (header && !bodyRows.length) blocks.push({ text: header.join(' | '), page: 0, kind: 'table' });
     for (let offset = 0; offset < bodyRows.length; offset += 40) {
       const lines = bodyRows.slice(offset, offset + 40).map((row) => row.join(' | '));
       const text = [...(header ? [header.join(' | ')] : []), ...lines].filter(Boolean).join('\n');
@@ -250,7 +254,7 @@ async function parseXlsx(buffer) {
   return { pages: 0, sections, warnings: [] };
 }
 
-function parseCsv(buffer, name) {
+export function parseCsvRows(buffer, { strict = false } = {}) {
   let text;
   try {
     text = new TextDecoder('utf-8', { fatal: true }).decode(buffer);
@@ -280,13 +284,19 @@ function parseCsv(buffer, name) {
       cell = '';
     } else if (char === '\n') {
       row.push(cell.trim());
-      if (row.some(Boolean)) rows.push(row);
+      rows.push(row);
       row = [];
       cell = '';
     } else cell += char;
   }
+  if (strict && quoted) throw new Error('CSV 引号未闭合。');
   row.push(cell.trim());
-  if (row.some(Boolean)) rows.push(row);
+  rows.push(row);
+  return rows;
+}
+
+function parseCsv(buffer, name) {
+  const rows = parseCsvRows(buffer).filter((row) => row.some(Boolean));
   if (!rows.length) throw new Error('CSV 中没有可读取的行。');
   const header = rows[0];
   const blocks = [];
@@ -299,12 +309,12 @@ function parseCsv(buffer, name) {
   return { pages: 0, sections: [{ title, level: 1, path: [title], page: 0, blocks }], warnings: [] };
 }
 
-export async function parseDocument({ buffer, name, savePageImage }) {
+export async function parseDocument({ buffer, name, savePageImage, shouldRenderPage }) {
   const type = documentKind(name);
   if (!type) throw new Error('仅支持 PDF、DOCX、XLSX 和 CSV 文件。');
   if (!buffer?.length) throw new Error('文件内容为空。');
   if (buffer.length > maxDocumentBytes) throw new Error('文件超过 80 MB 上限。');
-  if (type.kind === 'pdf') return { kind: type.kind, ...(await parsePdf(buffer, savePageImage)) };
+  if (type.kind === 'pdf') return { kind: type.kind, ...(await parsePdf(buffer, savePageImage, shouldRenderPage)) };
   if (type.kind === 'docx') return { kind: type.kind, ...(await parseDocx(buffer)) };
   if (type.kind === 'xlsx') return { kind: type.kind, ...(await parseXlsx(buffer)) };
   return { kind: type.kind, ...parseCsv(buffer, name) };

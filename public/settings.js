@@ -12,7 +12,9 @@ function error(message = '') {
 }
 
 function hint(message = '') {
-  document.getElementById('settings-hint').textContent = message || 'API Key 使用本地 AES-256-GCM 加密保存。';
+  const box = document.getElementById('settings-hint');
+  box.textContent = message;
+  box.hidden = !message;
 }
 
 function formValues() {
@@ -21,7 +23,6 @@ function formValues() {
     apiKey: document.getElementById('model-api-key').value.trim(),
     model: document.getElementById('model-name').value.trim(),
     vision: document.getElementById('model-vision').checked,
-    isDefault: document.getElementById('model-default').checked,
   };
 }
 
@@ -31,9 +32,8 @@ function fillForm(profile, fallback) {
   document.getElementById('model-api-key').value = '';
   document.getElementById('model-api-key').placeholder = profile?.hasApiKey ? '已保存，留空则不修改' : '输入模型服务的 API Key';
   document.getElementById('model-name').value = profile?.model ?? fallback.model;
-  document.getElementById('model-vision').checked = Boolean(profile?.vision);
-  document.getElementById('model-default').checked = profile ? profile.isDefault : true;
-  hint(profile ? `正在编辑「${profile.name}」。` : '');
+  document.getElementById('model-vision').checked = Boolean(profile?.vision ?? fallback.vision);
+  hint();
 }
 
 async function load() {
@@ -113,7 +113,7 @@ export function initSettings(dependencies) {
       return;
     }
     try {
-      const body = { name: values.model, ...values, isDefault: values.isDefault || !profiles.length };
+      const body = { name: values.model, ...values, isDefault: true };
       if (!values.apiKey) delete body.apiKey;
       if (editingId) {
         await deps.post(`/api/models/${editingId}`, body, 'PATCH');

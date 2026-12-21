@@ -102,9 +102,9 @@ npm run rag:import -- 'D:/LenovoQMDownload/基层矛盾纠纷调解通用话术.
 
 ### 接入 Bencher
 
-在 AIChater 和 Bencher 的本地 `.env` 配置同一个 `AICHAT_EVALUATION_TOKEN`。使用随机生成的凭证，例如 32 字节随机值的十六进制表示。设置后重启两个应用。可通过 `AICHAT_EVALUATION_HOSTS` 配置允许调用评测接口的主机名列表，默认包含 `localhost`、`127.0.0.1` 和 `host.docker.internal`。
+在 Bencher 的 AIChater 业务里，给每个评测接口的请求头填入登录会话的 `Cookie: aichat_session=<值>`。AIChater 会使用该账号的澄清配置和知识库权限。配置 Cookie 时移除请求上的 Authorization 头，登录会话过期后更新 Cookie。容器部署可使用 `http://host.docker.internal:3190`。可通过 AIChater 的 `AICHAT_EVALUATION_HOSTS` 配置调用地址，默认包含 `localhost`、`127.0.0.1` 和 `host.docker.internal`。
 
-评测接口使用 `Authorization: Bearer <token>`，会话和图片归独立的评测账号所有。评测凭证的权限限于下表的接口。
+现有 Bearer Token 接入继续可用。账号评测 Token 使用对应用户的数据，通过 `AICHAT_EVALUATION_TOKEN` 配置的服务 Token 使用独立评测账号。
 
 | 请求 | 用途 |
 | --- | --- |
@@ -112,7 +112,44 @@ npm run rag:import -- 'D:/LenovoQMDownload/基层矛盾纠纷调解通用话术.
 | `POST /api/evaluation/conversations/{id}/messages` | 接收与页面聊天相同的消息请求体，直接返回 SSE。 |
 | `GET /api/evaluation/images/{turnId}` | 读取评测账号生成的 JPEG。图片轮次的 `turn.imageUrl` 指向此接口。 |
 
-在 Bencher 的 AIChater 业务里，把 Bearer Token 环境变量名填为 `AICHAT_EVALUATION_TOKEN`。创建会话路径使用上表第一条，提交路径使用 `/api/evaluation/conversations/{{session.conversation.id}}/messages`。结果方式选「SSE（提交请求直接返回）」，成功和失败事件分别填 `done`、`error`。文字和图片分别映射到 `turn.text`、`turn.imageUrl`，图片编码选「同源 URL」。
+创建会话路径使用上表第一条，提交路径使用 `/api/evaluation/conversations/{{session.conversation.id}}/messages`。结果方式选「SSE（提交请求直接返回）」，成功和失败事件分别填 `done`、`error`。文字和图片分别映射到 `turn.text`、`turn.imageUrl`，图片编码选「同源 URL」。
+
+### 澄清交互
+
+点击侧栏底部的账号区域，在菜单中打开「澄清规则」查看列表。可新增规则，也可在对应行编辑或删除规则。新增和编辑在表单弹窗中保存，删除需要确认。在「澄清配置」选择业务规则或混合模式，通过「澄清规则」下拉列表勾选一条或多条规则。列表显示前五条，其余可滚动查看。勾选后页面显示规则名称。启用并保存配置后，发送消息会自动检查所选规则。规则适用于文本答问，无需挂载知识库。若提问已经包含任一「有效回复关键词」，会跳过对应规则。多条规则命中时按管理页的列表顺序澄清。
+
+新增和编辑规则时填写规则名称、触发关键词、问句和回复方式等内容。选择规则后，点击「澄清配置」中回显的规则名称，即可设置该规则的触发时机、命中方式和有效回复关键词。点击「确定」后，通过「保存澄清配置」应用修改。所选规则的触发关键词以规则页最近保存的值为准，聊天的新一轮会使用这些值匹配。「默认触发时机」和「默认命中方式」用于初始化新规则，已有规则沿用各自的设置。
+
+聊天需要澄清时，问句和编号选项显示在当前消息内。点击选项即可提交，允许自由输入时可在同一张卡片内填写回复。有选项时，自由输入框标为「其他」。点击卡片右上角的 × 可切回普通聊天。原消息中的「回复澄清」可继续待回复的问题。
+
+在「澄清规则」点击「导入」，可下载 Excel 可打开的 CSV 模板。每行填写一条规则，必填列为「规则名称」「业务问句」「触发关键词」。关键词用逗号分隔，固定选项可在同一单元格内换行或用分号分隔。未填写触发时机或命中方式时，使用「澄清配置」中已保存的默认值。可拖入或选择 CSV、XLSX 文件，Excel 文件读取第一张工作表。导入后每条规则回显为待保存的一行，点击「保存导入规则」后即可在「澄清配置」中选择使用。
+
+每条规则可以启用「关键词优先，模型语义匹配兜底」。关键词未命中时，模型从开启了语义匹配的规则里选择语义一致且需要澄清的一条。结果中的 `matchSource` 为 `keyword` 或 `semantic`。需要结果稳定的回归用例可使用关键词匹配。
+
+例如新增「确认通知对象」，触发关键词填「写通知，起草公告」，问句填「这份通知发给谁？」，固定选项填「全体员工」和「门店负责人」。发送「帮我写通知，周五暂停营业」即可测试。有效回复关键词也填这两项时，「帮我给门店负责人写通知」会直接执行。
+
+| 配置 | 可选方式 |
+| --- | --- |
+| 判断方式 | 「业务规则」使用配置好的业务规则。「模型判断」自动判断是否需要澄清并生成问句，有合适的选项时同时提供选项与自定义输入。混合模式命中所选规则时按规则澄清，未命中时直接由 AI 回答。 |
+| 规则触发时机 | 每条业务规则可选择「开始执行任务前」「执行中」或「开始执行任务前或执行中」。普通文本答问的执行中澄清发生在任务准备及可选检索之后、生成回答之前。一轮内已经得到有效回复的规则会跳过后续检查。 |
+| 问题来源 | 业务固定问句、模型润色业务问句、模型生成问句。新建或编辑采用模型生成问句的规则时，备用业务问句可留空，生成失败时使用通用问句。 |
+| 选项来源 | 业务固定选项、模型生成选项。 |
+| 回复方式 | 仅选择、仅自由输入、选择或自定义输入。 |
+| 继续追问 | 按配置继续追问或结束当前任务，每轮最多 1–10 次。达到上限且仍需追问时，任务以明确的错误提示结束。 |
+
+当消息需要澄清时，SSE 发出 `clarification_required` 并结束该次响应。事件包含 `conversationId`、`turnId`、`clarificationId`、`questionKey`、`question`、`options` 和 `allowFreeText`。每个选项包含临时 `id`、文案 `label` 和业务值 `value`。回复时向同一个消息接口提交如下请求之一。
+
+```json
+{"clarificationId":"本次事件返回的 ID","answer":{"optionId":"本次选项返回的 ID"}}
+```
+
+```json
+{"clarificationId":"本次事件返回的 ID","answer":{"text":"6 月 1 日到 6 月 15 日"}}
+```
+
+回复后沿用原来的 `turnId`，继续返回 SSE。连续追问会生成新的 `clarificationId`，完成后收到 `done`。订单查询的候选数和实际命中的订单号可从 `done` 事件的 `process` 读取。提交 `{"clarificationId":"…","cancel":true}` 可以结束待澄清任务。
+
+澄清事件的 `phase` 标识「执行前」或「执行中」，取值为 `before_execution` 或 `during_execution`。订单查询出现多笔匹配时，先发出 `execution_step`，其中 `step.name` 为 `order:search`，再发出带 `candidateCount` 的澄清事件。选定订单后以原轮次继续，最终过程包含 `order:query` 及命中的订单号。
 
 调解话术的 `sources` 事件包括 `sources`（检索来源）和 `modelSources`（实际交给模型的片段）。`done.turn` 和会话查询的 `turns` 同样包含这两个字段。`modelSources` 按发送给 LM Studio 的顺序排列，每项包含 `chunkId`、从 1 开始的 `position`、原始正文 `text`、`category` 和 `scenario`。片段 ID 由工作簿、工作表和片段内容生成，相同片段重新导入后 ID 一致。
 

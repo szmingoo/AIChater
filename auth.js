@@ -41,6 +41,16 @@ export function hasEvaluationToken(req, expected) {
   return timingSafeEqual(createHash('sha256').update(token).digest(), createHash('sha256').update(expected).digest());
 }
 
+export function accountEvaluationTokenHash(req) {
+  const token = req.headers.authorization?.match(/^Bearer (aichat_eval_[a-f0-9]{64})$/i)?.[1];
+  return token ? createHash('sha256').update(token).digest('hex') : null;
+}
+
+export function createAccountEvaluationToken() {
+  const token = 'aichat_eval_' + randomBytes(32).toString('hex');
+  return { token, hash: createHash('sha256').update(token).digest('hex') };
+}
+
 function cookie(token, maxAge) {
   return `${cookieName}=${token}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${maxAge}`;
 }

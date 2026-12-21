@@ -1,11 +1,12 @@
 import { createServer } from 'node:http';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
-import { beginSession, credentials, endSession, hasEvaluationToken, hashPassword, sessionHash, verifyPassword } from './auth.js';
+import { accountEvaluationTokenHash, beginSession, createAccountEvaluationToken, credentials, endSession,
+  hasEvaluationToken, hashPassword, sessionHash, verifyPassword } from './auth.js';
 import { openStore } from './store.js';
 import { openImageStorage } from './images.js';
 import {
-  listLlmModels, makeSkillDraft, providerStatus, resolveLlmConfig, routePrompt, runImage, selectSkill,
+  clarifyWithModel, listLlmModels, makeSkillDraft, providerStatus, resolveLlmConfig, routePrompt, runImage, selectSkill,
   skillImagePrompt, streamChat,
 } from './providers.js';
 import { dataDirectory, mediationQuery, openKnowledge, originalWordingCount } from './knowledge.js';
@@ -14,6 +15,13 @@ import { documentKind, maxDocumentBytes } from './kb-docs.js';
 import { folderDescendants, openKnowledgeBase } from './kb.js';
 import { openPlugins } from './plugins/index.js';
 import { decryptSecret, encryptSecret } from './secrets.js';
+import { advanceClarification, clarificationReply, countOrders, defaultClarificationConfig, isOrderCountQuery, isOrderQuery,
+  normalizeBusinessRule, normalizeClarificationConfig, orderCountNeedsDate, orderResult, readDateRange, replaceBusinessRules,
+  updateBusinessRuleConditions } from './clarification.js';
+import { orderSource, orderReader } from './order-data.js';
+import { chatFileKey, legacyInlineImage, readChatFiles } from './chat-files.js';
+import { importBusinessRules, maxRuleImportBytes, ruleImportTemplate } from './clarification-import.js';
+import { chatFilesError, maxChatFileBytes, maxChatFiles, maxChatFilesBytes } from './public/chat-files.js';
 
 const port = Number(process.env.PORT || 3190);
 const browserHosts = new Set(['localhost', '127.0.0.1']);
@@ -33,7 +41,9 @@ const staticFiles = new Map([
   ['/login', ['login.html', 'text/html; charset=utf-8']],
   ['/login.js', ['login.js', 'text/javascript; charset=utf-8']],
   ['/app.js', ['app.js', 'text/javascript; charset=utf-8']],
+  ['/chat-files.js', ['chat-files.js', 'text/javascript; charset=utf-8']],
   ['/api.js', ['api.js', 'text/javascript; charset=utf-8']],
+  ['/clarification.js', ['clarification.js', 'text/javascript; charset=utf-8']],
   ['/kb.js', ['kb.js', 'text/javascript; charset=utf-8']],
   ['/plugins.js', ['plugins.js', 'text/javascript; charset=utf-8']],
   ['/panel.js', ['panel.js', 'text/javascript; charset=utf-8']],
@@ -45,14 +55,17 @@ const staticFiles = new Map([
 const modes = ['auto', 'text', 'generate', 'edit'];
 const visionQuestion = /(?:这|那|上|原|本)[个张幅]?(?:图|图片|照片|画面|截图)|图中|看图|画面里|照片里/;
 const skillRequestBytes = 1536 * 1024;
+const chatFileRoute = /^\/api\/chat-files\/([a-f\d-]{36})$/;
+const chatUploadLifetime = 24 * 60 * 60 * 1000;
 const images = openImageStorage();
 let store;
 let knowledge;
 let kb;
 let plugins;
+let readOrders;
 let imageJobs = 0;
 let cleaningImages = false;
-let cleaningObjects = false;
+let objectCleanup;
 let authAttempts = [];
 
 function json(res, status, data, headers = {}) {
@@ -100,10 +113,10 @@ async function readBody(req, maxBytes) {
   return Buffer.concat(chunks, size);
 }
 
-function safeFileName(value) {
+function safeFileName(value, encoded = true) {
   let name = String(value || '').replaceAll('\\', '/').split('/').pop() ?? '';
   try {
-    name = decodeURIComponent(name);
+    if (encoded) name = decodeURIComponent(name);
   } catch {
     // Keep the raw name when the client sent invalid percent-encoding.
   }
@@ -226,7 +239,81 @@ async function imageLinks(id, imageKey) {
 
 async function turnResponse({ imageKey, ...turn }) {
   const links = imageKey ? await imageLinks(turn.id, imageKey) : { imageUrl: null, downloadUrl: null };
-  return { ...turn, ...links };
+  return { ...turn, ...links, ...attachmentLinks(turn.id) };
+}
+
+function attachmentLinks(turnId) {
+  const attachments = store.turnAttachments(turnId).map(({ id, previewKey, ...file }) => {
+    const url = `/api/chat-files/${id}`;
+    return { ...file, url, previewUrl: previewKey || legacyInlineImage(file.mime) ? url : null };
+  });
+  return attachments.length ? { attachments } : {};
+}
+
+async function uploadChatFile(req, res, userId, name) {
+  if (req.headers['content-type'] !== 'application/octet-stream') throw badRequest('请上传原始附件内容。');
+  const buffer = await readBody(req, maxChatFileBytes);
+  const id = randomUUID();
+  const mime = 'application/octet-stream';
+  const objectKey = chatFileKey(id);
+  const file = { id, name, mime, size: buffer.length, objectKey };
+  store.createChatUpload(file, userId);
+  try {
+    await images.ready();
+    await images.putBytes(objectKey, buffer, mime);
+    store.finishChatUpload(id);
+  } catch (error) {
+    store.deleteChatUpload(id, userId);
+    void cleanDeletedObjects();
+    throw Object.assign(new Error(error.message), { status: 503 });
+  }
+  return json(res, 201, { attachment: { name, size: file.size, url: `/api/chat-files/${id}` } });
+}
+
+function resolveChatUploads(links, userId) {
+  if (links === undefined) return [];
+  if (!Array.isArray(links) || links.length > maxChatFiles || new Set(links).size !== links.length) {
+    throw badRequest('附件链接无效或重复。');
+  }
+  const uploads = links.map((link) => {
+    const id = typeof link === 'string' && chatFileRoute.exec(link)?.[1];
+    if (!id) throw badRequest('附件链接无效。');
+    const file = store.chatUpload(id, userId);
+    if (!file) throw Object.assign(new Error('附件链接已失效或不可用，请重新添加。'), { status: 409 });
+    return file;
+  });
+  const invalid = uploads.length && chatFilesError(uploads);
+  if (invalid) throw badRequest(invalid);
+  return uploads;
+}
+
+async function readTurnRequest(req, evaluation) {
+  const type = req.headers['content-type'] ?? '';
+  if (evaluation || type.split(';')[0].trim() !== 'multipart/form-data') return { input: await readJson(req, skillRequestBytes), files: [] };
+  const body = await readBody(req, maxChatFilesBytes + skillRequestBytes);
+  let input;
+  let parts;
+  try {
+    parts = await new Response(body, { headers: { 'Content-Type': type } }).formData();
+    const messages = parts.getAll('message');
+    if (messages.length !== 1 || typeof messages[0] !== 'string' || Buffer.byteLength(messages[0]) > skillRequestBytes) throw new Error();
+    input = JSON.parse(messages[0]);
+    if (!input || typeof input !== 'object' || Array.isArray(input)) throw new Error();
+  } catch {
+    throw badRequest('附件消息格式无效。');
+  }
+  const uploads = parts.getAll('files');
+  if (uploads.some((file) => !(file instanceof File))) throw badRequest('附件格式无效。');
+  const files = uploads.map((upload) => {
+    const name = safeFileName(upload.name, false);
+    return { name, mime: 'application/octet-stream', size: upload.size, upload };
+  });
+  const invalid = chatFilesError(files);
+  if (invalid) throw badRequest(invalid);
+  return { input, files: await Promise.all(files.map(async ({ upload, ...file }) => {
+    const id = randomUUID();
+    return { ...file, id, objectKey: chatFileKey(id), buffer: Buffer.from(await upload.arrayBuffer()) };
+  })) };
 }
 
 async function selectTurnSkill(userId, prompt, send) {
@@ -275,9 +362,38 @@ async function runSkillTurn(action, input, previous, chatId, userId, send, llm) 
 }
 
 async function sendTurn(req, res, chatId, userId, { evaluation = false } = {}) {
-  const { prompt: input, mode = 'auto', sourceImageId, skillBundle, skillConfirmationId, skillDraft, knowledge, plugins: pluginInput } =
-    await readJson(req, skillRequestBytes);
   if (!store.conversation(chatId, userId)) return json(res, 404, { error: '会话不存在。' });
+  let { input: inputBody, files } = await readTurnRequest(req, evaluation);
+  if (inputBody.attachmentUrls !== undefined && (evaluation || files.length)) throw badRequest('当前请求不支持预上传附件链接。');
+  const uploads = resolveChatUploads(inputBody.attachmentUrls, userId);
+  const hasFiles = files.length > 0 || uploads.length > 0;
+  let continuation;
+  let state;
+  if (Object.hasOwn(inputBody, 'clarificationId')) {
+    if (hasFiles) throw badRequest('请先回答或取消当前澄清，再发送附件。');
+    const { clarificationId, cancel, defer, resume, answer } = inputBody;
+    if (typeof clarificationId !== 'string' || !clarificationId) throw badRequest('请指定要处理的澄清。');
+    if ([cancel === true, defer === true, resume === true, answer !== undefined].filter(Boolean).length !== 1) {
+      throw badRequest('请提交一种澄清操作。');
+    }
+    const waiting = store.waitingClarification(chatId, clarificationId);
+    if (!waiting) {
+      return json(res, 409, { error: '这次澄清已结束或不属于当前会话。' });
+    }
+    state = waiting.state;
+    const status = cancel === true ? 'cancelled' : defer === true ? 'deferred_clarification'
+      : resume === true ? 'waiting_clarification' : 'running';
+    if (status === 'running') state.exchanges.push({ ...state.pending, reply: clarificationReply(state.pending, inputBody) });
+    if (status === 'running' || status === 'cancelled') state.pending = null;
+    continuation = store.claimClarification(chatId, waiting.turn.id, clarificationId, state, status);
+    if (!continuation) {
+      return json(res, 409, { error: resume === true ? '请先完成或暂存当前澄清，再继续这一条。' : '这次澄清的状态已变化。' });
+    }
+    if (status !== 'running') return json(res, 200, { turn: await turnResponse(continuation) });
+    inputBody = { prompt: continuation.prompt, mode: 'text', ...state.mounts };
+  }
+  const { prompt: input, mode = 'auto', sourceImageId, skillBundle, skillConfirmationId, skillDraft,
+    knowledge, plugins: pluginInput } = inputBody;
   if (!modes.includes(mode)) throw badRequest('无效的对话模式。');
   if (skillBundle !== undefined && (!skillBundle || typeof skillBundle !== 'object' || Array.isArray(skillBundle))) {
     throw badRequest('无效的技能包。');
@@ -286,16 +402,22 @@ async function sendTurn(req, res, chatId, userId, { evaluation = false } = {}) {
     throw badRequest('无效的技能安装预览。');
   }
   const hasSkillPayload = skillBundle !== undefined || skillConfirmationId !== undefined;
-  const allowsSkill = sourceImageId == null && ['auto', 'text'].includes(mode);
+  if (hasFiles && (hasSkillPayload || sourceImageId != null || !['auto', 'text'].includes(mode))) {
+    throw badRequest('请将附件阅读、技能安装和生图改图分开提交。');
+  }
+  const llm = llmForUser(userId);
+  const allowsSkill = !hasFiles && sourceImageId == null && ['auto', 'text'].includes(mode);
   if ((skillBundle && skillConfirmationId) || (hasSkillPayload && !allowsSkill)) {
     throw badRequest('请将技能安装和图片操作分开提交。');
   }
   if (skillDraft !== undefined && (typeof skillDraft !== 'string' || !skillConfirmationId)) {
     throw badRequest('请指定要安装的技能草稿。');
   }
-  const prompt = messageText(skillBundle && (input == null || (typeof input === 'string' && !input.trim())) ? '安装技能包' : input);
-  const skillAction = allowsSkill ? chatSkillAction(prompt, Boolean(skillBundle), skillConfirmationId) : null;
-  const previous = store.turns(chatId);
+  const emptyPrompt = input == null || (typeof input === 'string' && !input.trim());
+  const prompt = messageText(emptyPrompt && hasFiles ? '请说明这些附件的内容。' : emptyPrompt && skillBundle ? '安装技能包' : input);
+  const skillAction = allowsSkill && !continuation ? chatSkillAction(prompt, Boolean(skillBundle), skillConfirmationId) : null;
+  const chatTurns = store.turns(chatId);
+  const previous = continuation ? chatTurns.slice(0, chatTurns.findIndex(({ id }) => id === continuation.id)) : chatTurns;
   if (previous.some((turn) => turn.status === 'running')) {
     return json(res, 409, { error: '本会话还有一条消息正在处理。' });
   }
@@ -304,12 +426,22 @@ async function sendTurn(req, res, chatId, userId, { evaluation = false } = {}) {
   if (sourceImageId != null && (!selected || !['auto', 'edit'].includes(mode))) {
     throw badRequest('请选择本会话中的一张图片用于编辑。');
   }
-  const kbScopes = knowledgeScopes(userId, knowledge);
-  const pluginScopes = plugins.resolveScopes(userId, pluginInput);
-  const pending = store.begin(chatId, prompt, skillAction ? 'skill' : mode, {
+  let kbScopes;
+  let pluginScopes;
+  try {
+    kbScopes = knowledgeScopes(userId, knowledge);
+    pluginScopes = plugins.resolveScopes(userId, pluginInput);
+  } catch (error) {
+    if (continuation) store.finish(continuation.id, { status: 'error', error: error.message });
+    throw error;
+  }
+  const pending = continuation ?? store.begin(chatId, prompt, skillAction ? 'skill' : mode, {
     kbScope: kbScopes.length ? kbScopes.map(({ kbId, kbName, folderId, folderName }) => ({ kbId, kbName, folderId, folderName })) : null,
     pluginScope: pluginScopes.length ? pluginScopes.map(({ provider, label, documents }) => ({ provider, label, documents })) : null,
+    attachments: files,
+    uploads,
   });
+  if (!pending) return json(res, 409, { error: '本会话有尚未结束的消息，请先完成澄清。' });
   res.writeHead(200, {
     'Content-Type': 'text/event-stream; charset=utf-8',
     'Cache-Control': 'no-cache, no-transform',
@@ -330,7 +462,6 @@ async function sendTurn(req, res, chatId, userId, { evaluation = false } = {}) {
   try {
     send('accepted', { turn: await turnResponse(pending) });
     send('status', { phase: 'routing' });
-    const llm = llmForUser(userId);
     if (skillAction) {
       send('mode', { mode: 'skill', sourceImageId: null });
       const result = await runSkillTurn(skillAction, { prompt, skillBundle, skillConfirmationId, skillDraft }, previous, chatId, userId, send, llm);
@@ -340,8 +471,12 @@ async function sendTurn(req, res, chatId, userId, { evaluation = false } = {}) {
       return;
     }
     const history = previous.filter((turn) => turn.mode !== 'skill');
-    const ragQuery = !sourceImageId && ['auto', 'text'].includes(mode) ? mediationQuery(prompt, history) : null;
-    const action = mode !== 'auto' ? mode : sourceImageId ? 'edit'
+    const acceptsLookup = !hasFiles && !sourceImageId && ['auto', 'text'].includes(mode);
+    const config = acceptsLookup ? state?.config ?? store.clarificationConfig(userId) : null;
+    const orderCount = acceptsLookup && isOrderCountQuery(prompt);
+    const orderLookup = acceptsLookup && !orderCount && config?.enabled && isOrderQuery(prompt);
+    const ragQuery = acceptsLookup && !orderCount && !orderLookup ? mediationQuery(prompt, history) : null;
+    const action = hasFiles || orderCount || orderLookup ? 'text' : mode !== 'auto' ? mode : sourceImageId ? 'edit'
       : await routePrompt(prompt, history, latestImage, Boolean(ragQuery) || kbScopes.length > 0, llm);
     const source = action === 'edit' ? selected : null;
     store.resolve(pending.id, action, source?.id ?? null);
@@ -349,7 +484,59 @@ async function sendTurn(req, res, chatId, userId, { evaluation = false } = {}) {
     send('mode', { mode: action, sourceImageId: source?.id ?? null });
 
     const quoteCount = action === 'text' && ragQuery && !kbScopes.length && !pluginScopes.length ? originalWordingCount(prompt) : null;
-    const skill = quoteCount ? null : await selectTurnSkill(userId, prompt, send);
+    let resolvedPrompt = prompt;
+    if (action === 'text' && config?.enabled) {
+      state ??= { config, startedAt: pending.createdAt, exchanges: [], pending: null, process: [],
+        mounts: { knowledge, plugins: pluginInput } };
+      if (orderLookup) state.orderSource ??= orderSource(store, userId, config, kbScopes, prompt);
+      const result = await runClarification({ turn: pending, state, prompt, history, chatId, userId, llm, send });
+      if (result === null) return;
+      resolvedPrompt = result;
+    }
+    if (orderCount) {
+      if (state) {
+        const result = await runClarification({ turn: pending, state, prompt, history, chatId, userId, llm, send,
+          execution: { orderCount: true } });
+        if (result === null) return;
+      }
+      await sendOrderCount({ turn: pending, state, prompt, userId, kbScopes, send });
+      return;
+    }
+    let attachments = [];
+    if (hasFiles) {
+      send('status', { phase: 'reading-attachments' });
+      const inputs = uploads.length ? await Promise.all(uploads.map(async (file) => ({
+        ...file, buffer: await images.readObject(file.objectKey, file.size),
+      }))) : files;
+      attachments = await readChatFiles(inputs, llm.vision);
+      if (files.length) await images.ready();
+      for (const [index, file] of inputs.entries()) {
+        const { preview, readIssue } = attachments[index];
+        const previewKey = preview ? `${file.objectKey}.preview.jpg` : null;
+        attachments[index].url = `/api/chat-files/${file.id}`;
+        store.recordAttachmentResult(file.id, previewKey, readIssue ?? null);
+        if (files.length) await images.putBytes(file.objectKey, file.buffer, file.mime);
+        if (previewKey) {
+          try {
+            await images.put(previewKey, preview);
+          } catch (error) {
+            if (files.length) throw error;
+            store.queueObjectDeletions([previewKey]);
+            store.recordAttachmentResult(file.id, null, readIssue ?? null);
+            void cleanDeletedObjects();
+          }
+        }
+      }
+      if (files.length) store.markAttachmentsStored(pending.id);
+      send('attachments', attachmentLinks(pending.id));
+      if (attachments.every(({ text: content, images: pictures }) => !content && !pictures.length)) {
+        text = ['附件已保存，可下载原文件。', ...attachments.map(({ name, readIssue }) => `- ${name}：${readIssue}`)].join('\n');
+        send('delta', { text });
+        send('done', { turn: await turnResponse(store.finish(pending.id, { text })) });
+        return;
+      }
+    }
+    const skill = quoteCount || hasFiles ? null : await selectTurnSkill(userId, resolvedPrompt, send);
     const publishSkill = (name) => {
       store.recordSkill(pending.id, name);
       send('skill', { skill: name });
@@ -363,15 +550,15 @@ async function sendTurn(req, res, chatId, userId, { evaluation = false } = {}) {
       if (mounted) {
         send('status', { phase: 'retrieving' });
         const kbResult = kbScopes.length
-          ? await kb.retrieve(prompt, kbScopes, { limit: llm.contextWindow >= 16000 ? 8 : 6 })
+          ? await kb.retrieve(resolvedPrompt, kbScopes, { limit: llm.contextWindow >= 16000 ? 8 : 6 })
           : { items: [], strong: false };
         let pluginResult = { items: [], strong: false };
-        if (!kbResult.strong && pluginScopes.length) pluginResult = await plugins.retrieve(prompt, pluginScopes);
-        const overview = kbScopes.length > 0 && kb.wantsOverview(prompt);
+        if (!kbResult.strong && pluginScopes.length) pluginResult = await plugins.retrieve(resolvedPrompt, pluginScopes);
+        const overview = kbScopes.length > 0 && kb.wantsOverview(resolvedPrompt);
         const items = kbResult.strong ? kbResult.items
           : pluginResult.items.length ? [...pluginResult.items, ...kbResult.items] : kbResult.items;
-        const wiki = overview || !items.length ? kb.wikiSources(kbScopes, prompt) : [];
-        if (overview || !items.length) wikiContext = kb.wikiContext(kbScopes, prompt) || null;
+        const wiki = overview || !items.length ? kb.wikiSources(kbScopes, resolvedPrompt) : [];
+        if (overview || !items.length) wikiContext = kb.wikiContext(kbScopes, resolvedPrompt) || null;
         const all = [...wiki, ...items];
         sources = all.map(({ chunkId, kbId, kbName, docId, docName, folderName, page, heading, kind, text: passage, provider, url }) => ({
           chunkId, kbId, kbName, docId, docName, folderName, page, heading, kind, text: passage, provider, url,
@@ -387,6 +574,12 @@ async function sendTurn(req, res, chatId, userId, { evaluation = false } = {}) {
         send('status', { phase: 'retrieving' });
         sources = await knowledge.retrieve(ragQuery);
         if (quoteCount) sources = sources.slice(0, quoteCount);
+      }
+      if (state) {
+        const execution = { skill: skill?.name ?? null, sourceCount: sources?.length ?? 0 };
+        const result = await runClarification({ turn: pending, state, prompt, history, chatId, userId, llm, send, execution });
+        if (result === null) return;
+        resolvedPrompt = result;
       }
       const publishSources = (modelSources) => {
         store.recordSources(pending.id, sources, modelSources);
@@ -410,15 +603,16 @@ async function sendTurn(req, res, chatId, userId, { evaluation = false } = {}) {
         const modelSources = !mounted && sources ? sources.map(({ chunkId, wording, category, scenario }, index) => ({
           chunkId, position: index + 1, text: wording, category, scenario,
         })) : null;
-        const visionImage = !mounted && llm.vision && latestImage?.imageKey && !sourceImageId && visionQuestion.test(prompt)
+        const visionImage = !hasFiles && !mounted && llm.vision && latestImage?.imageKey && !sourceImageId && visionQuestion.test(prompt)
           ? await images.get(latestImage.imageKey).catch(() => null) : null;
-        await streamChat(prompt, history, {
+        await streamChat(resolvedPrompt, history, {
           onDelta: write,
           onReasoning: () => send('status', { phase: 'reasoning' }),
           modelSources,
           knowledgeSources: mounted ? knowledgeSources : null,
           wikiContext,
           image: visionImage,
+          attachments,
           onModelSources: mounted ? undefined : publishSources,
           skill,
           onSkill: publishSkill,
@@ -455,8 +649,13 @@ async function sendTurn(req, res, chatId, userId, { evaluation = false } = {}) {
     }
     const { imageKey, ...turn } = store.finish(pending.id, result);
     if (imageKey) send('image', { ...links, sourceImageId: turn.sourceImageId, latency: turn.latency });
-    send('done', { turn: { ...turn, ...links } });
+    send('done', { turn: { ...turn, ...links, ...(hasFiles && attachmentLinks(turn.id)) },
+      ...(state?.process.length && { process: state.process }) });
   } catch (error) {
+    if (hasFiles) {
+      store.discardUnstoredAttachments(pending.id);
+      void cleanDeletedObjects();
+    }
     if (uploadedKey && !store.imageKey(pending.id)) {
       await images.remove(uploadedKey).catch((cleanupError) => console.error(cleanupError));
     }
@@ -467,6 +666,92 @@ async function sendTurn(req, res, chatId, userId, { evaluation = false } = {}) {
     clearInterval(heartbeats);
     res.end();
   }
+}
+
+async function runClarification({ turn, state, prompt, history, chatId, userId, llm, send, execution }) {
+  const { config, orderSource: source } = state;
+  if (source && !execution) send('status', { phase: 'retrieving' });
+  const rows = source && !execution ? await readOrders(userId, source.kbId, source.docId) : [];
+  const result = await advanceClarification({ prompt, state, rows, execution,
+    history: history.filter(({ status }) => status === 'done').slice(-3)
+      .map(({ prompt: request, text }) => ({ request: request.slice(0, 500), text: text.slice(0, 500) })),
+    onSearch: ({ input, output }) => {
+      const step = { name: 'order:search', status: 'completed', input, output };
+      state.process.push(step);
+      store.recordClarification(turn.id, state);
+      send('execution_step', { turnId: turn.id, step });
+    },
+    model: async (action, input) => {
+      try {
+        return await clarifyWithModel(action, input, llm);
+      } catch (error) {
+        if (action === 'decision' && config.strategy === 'model') throw error;
+        return null;
+      }
+    },
+  });
+  if (result.limit || result.ambiguous) {
+    store.recordClarification(turn.id, state);
+    throw new Error(result.ambiguous ? '澄清回复仍不明确，已按配置结束任务。' : '已达到澄清次数上限，任务尚未完成。');
+  }
+  if (result.clarification) {
+    if (execution && !state.process.some(({ name }) => name === 'chat:prepare')) {
+      const step = { name: 'chat:prepare', status: 'completed', output: execution };
+      state.process.push(step);
+      send('execution_step', { turnId: turn.id, step });
+    }
+    state.pending = result.clarification;
+    const paused = store.recordClarification(turn.id, state, true);
+    send('clarification_required', { ...state.pending, conversationId: chatId,
+      turnId: turn.id, turn: await turnResponse(paused) });
+    return null;
+  }
+  if (state.isOrder) {
+    const text = orderResult(result);
+    const output = { count: result.matches, orderId: result.order?.id ?? null };
+    state.process.push({ name: 'order:query', status: 'completed', input: result.filters, output });
+    recordOrderSource(turn.id, source, '订单查询', text, send);
+    store.recordClarification(turn.id, state);
+    send('delta', { text });
+    send('done', { turn: await turnResponse(store.finish(turn.id, { text })), process: state.process, order: result.order });
+    return null;
+  }
+  if (!state.exchanges.length) return prompt;
+  store.recordClarification(turn.id, state);
+  return ['用户的原始任务：' + prompt, ...state.exchanges.map(({ question, reply }) =>
+    '澄清问题：' + question + '\n用户回复：' + reply.label), '根据以上已提供的回复，继续执行用户的原始任务。'].join('\n\n');
+}
+
+async function sendOrderCount({ turn, state, prompt, userId, kbScopes, send }) {
+  const startedAt = state?.startedAt ?? turn.createdAt;
+  const exchanges = state?.exchanges ?? [];
+  if (orderCountNeedsDate(prompt) && ![prompt, ...exchanges.map(({ reply }) => reply.value)].some((value) => readDateRange(value, startedAt))) {
+    const text = '请提供要统计的时间范围，例如最近一个月。';
+    send('done', { turn: await turnResponse(store.finish(turn.id, { text })) });
+    return;
+  }
+  const config = state?.config ?? store.clarificationConfig(userId);
+  const source = orderSource(store, userId, config, kbScopes, prompt);
+  send('status', { phase: 'retrieving' });
+  const rows = await readOrders(userId, source.kbId, source.docId);
+  const { filters, count } = countOrders(rows, prompt, { startedAt, exchanges });
+  const { date, store: shop, orderId } = filters;
+  const period = date ? `${date.from} 至 ${date.to}` : '全部日期';
+  const text = `${period}${shop ? `，${shop}` : ''}${orderId ? `，订单 ${orderId}` : ''}，共 ${count} 笔订单。`;
+  recordOrderSource(turn.id, source, '订单统计', text, send);
+  const step = { name: 'order:query', status: 'completed', input: filters, output: { count } };
+  const execution = state ?? { exchanges: [], pending: null, process: [] };
+  execution.process.push(step);
+  store.recordClarification(turn.id, execution);
+  send('execution_step', { turnId: turn.id, step });
+  send('delta', { text });
+  send('done', { turn: await turnResponse(store.finish(turn.id, { text })), process: execution.process });
+}
+
+function recordOrderSource(turnId, source, heading, text, send) {
+  const sources = [{ ...source, kind: 'table', heading, text, url: `/api/kb/${source.kbId}/documents/${source.docId}/file` }];
+  store.recordSources(turnId, sources, []);
+  send('sources', { sources, modelSources: [] });
 }
 
 async function cleanDeletedImages() {
@@ -489,10 +774,14 @@ async function cleanDeletedImages() {
   }
 }
 
-async function cleanDeletedObjects() {
-  if (cleaningObjects) return;
-  cleaningObjects = true;
+function cleanDeletedObjects() {
+  objectCleanup ??= drainDeletedObjects().finally(() => { objectCleanup = undefined; });
+  return objectCleanup;
+}
+
+async function drainDeletedObjects() {
   try {
+    store.expireChatUploads(Date.now() - chatUploadLifetime);
     let batch;
     while ((batch = store.pendingObjectDeletions()).length) {
       const results = await Promise.allSettled(batch.map(async (objectKey) => {
@@ -503,9 +792,7 @@ async function cleanDeletedObjects() {
       if (failed) throw failed.reason;
     }
   } catch (error) {
-    console.error('MinIO 知识库文件删除将重试：', error.message);
-  } finally {
-    cleaningObjects = false;
+    console.error('MinIO 文件删除将重试：', error.message);
   }
 }
 
@@ -516,16 +803,21 @@ const server = createServer(async (req, res) => {
     const evaluationChat = pathname.match(evaluationMessages);
     const evaluationImage = pathname.match(evaluationImages);
     if (pathname === evaluationConversations || evaluationChat || evaluationImage) {
-      if (!evaluationToken) return json(res, 404, { error: '评测接口未启用。' });
       if (!evaluationHosts.has(host) || req.headers.origin) {
         return json(res, 403, { error: '评测请求必须通过受信任的服务地址访问。' });
       }
-      if (!hasEvaluationToken(req, evaluationToken)) {
+      const accountHash = accountEvaluationTokenHash(req);
+      const account = req.headers.authorization ? store.accountEvaluationUser(accountHash)
+        : store.session(sessionHash(req), Date.now());
+      if (!account && !accountHash && !req.headers.cookie && !evaluationToken) {
+        return json(res, 404, { error: '评测接口未启用。' });
+      }
+      if (!account && (!evaluationToken || !hasEvaluationToken(req, evaluationToken))) {
         return json(res, 401, { error: '评测服务凭证无效。' }, { 'WWW-Authenticate': 'Bearer' });
       }
       const method = evaluationImage ? 'GET' : 'POST';
       if (req.method !== method) return json(res, 405, { error: '评测接口不支持该方法。' }, { Allow: method });
-      const userId = await evaluationUserId();
+      const userId = account?.id ?? await evaluationUserId();
       if (evaluationImage) {
         const imageKey = store.ownedImageKey(evaluationImage[1], userId);
         if (!imageKey) return json(res, 404, { error: '图片不存在。' });
@@ -540,7 +832,7 @@ const server = createServer(async (req, res) => {
     if (!browserHosts.has(host)) {
       return json(res, 403, { error: '请通过本机地址访问。' });
     }
-    if (['POST', 'PATCH', 'DELETE'].includes(req.method) && req.headers.origin && req.headers.origin !== `http://${req.headers.host}`) {
+    if (['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method) && req.headers.origin && req.headers.origin !== `http://${req.headers.host}`) {
       return json(res, 403, { error: '请求必须来自 AIChater 页面。' });
     }
     if (req.method === 'GET' && staticFiles.has(pathname)) {
@@ -579,6 +871,106 @@ const server = createServer(async (req, res) => {
     const user = store.session(sessionHash(req), Date.now());
     if (req.method === 'GET' && pathname === '/api/auth/session') return json(res, 200, { user });
     if (!user) return json(res, 401, { error: '请先登录。' });
+
+    if (pathname === '/api/clarification/rules/template' && req.method === 'GET') {
+      res.writeHead(200, { 'Content-Type': 'text/csv; charset=utf-8',
+        'Content-Disposition': "attachment; filename*=UTF-8''" + encodeURIComponent('澄清规则导入模板.csv'),
+        'Cache-Control': 'private, no-store' });
+      return res.end(ruleImportTemplate());
+    }
+    if (pathname === '/api/clarification/rules/import' && req.method === 'POST') {
+      const name = safeFileName(searchParams.get('name'), false);
+      const extension = name.split('.').at(-1).toLowerCase();
+      if (!/\.(xlsx|csv)$/i.test(name)) throw badRequest('请上传 XLSX 或 CSV 文件。');
+      const saved = store.clarificationConfig(user.id)?.businessRuleDefaults ?? defaultClarificationConfig().businessRuleDefaults;
+      const timing = searchParams.get('timing') ?? saved.timing;
+      const matchMode = searchParams.get('matchMode') ?? saved.matchMode;
+      if (!['before', 'after', 'both'].includes(timing) || !['keyword', 'semantic'].includes(matchMode)) {
+        throw badRequest('请选择有效的新规则默认值。');
+      }
+      const buffer = await readBody(req, maxRuleImportBytes);
+      return json(res, 200, { rules: await importBusinessRules(buffer, extension, { timing, matchMode }) });
+    }
+    const clarificationRuleRoute = pathname.match(/^\/api\/clarification\/rules(?:\/([a-f\d-]{36}))?$/);
+    if (clarificationRuleRoute) {
+      const id = clarificationRuleRoute[1];
+      if (!id && req.method === 'GET') {
+        const { businessRules, businessRuleDefaults } = store.clarificationConfig(user.id) ?? defaultClarificationConfig();
+        return json(res, 200, { businessRules, businessRuleDefaults });
+      }
+      const method = req.method;
+      if (id ? ['PATCH', 'DELETE'].includes(method) : ['POST', 'PUT', 'PATCH'].includes(method)) {
+        const body = method === 'DELETE' ? {} : await readJson(req, 512 * 1024);
+        const current = store.clarificationConfig(user.id) ?? defaultClarificationConfig();
+        const existing = current.businessRules ?? [];
+        let businessRules = existing;
+        if (id) {
+          const index = existing.findIndex((rule) => rule.id === id);
+          if (index < 0) return json(res, 404, { error: '澄清规则不存在。' });
+          if (method === 'DELETE') businessRules = existing.filter((rule) => rule.id !== id);
+          else {
+            const rule = normalizeBusinessRule({ ...existing[index], ...body, id }, { requireKeywords: true });
+            businessRules = existing.with(index, rule);
+          }
+        } else if (method === 'POST') {
+          if (!Array.isArray(body.businessRules) || !body.businessRules.length) throw badRequest('请提供要新增的澄清规则。');
+          const defaults = current.businessRuleDefaults ?? defaultClarificationConfig().businessRuleDefaults;
+          const added = body.businessRules.map((rule) => normalizeBusinessRule({ ...defaults, ...rule }, { requireKeywords: true }));
+          businessRules = [...existing, ...added];
+        } else if (method === 'PUT') {
+          businessRules = body.businessRules;
+        }
+        const config = replaceBusinessRules(current, {
+          businessRules, businessRuleDefaults: !id && method !== 'POST' ? body.businessRuleDefaults : undefined,
+        });
+        store.saveClarificationConfig(user.id, config);
+        return json(res, 200, { businessRules: config.businessRules, businessRuleDefaults: config.businessRuleDefaults });
+      }
+    }
+    if (pathname === '/api/clarification') {
+      if (req.method === 'GET') {
+        const sources = store.knowledgeBases(user.id).flatMap(({ id: kbId, name: kbName }) =>
+          store.kbDocuments(kbId).filter(({ kind, status }) => kind === 'xlsx' && status === 'ready')
+            .map(({ id, name }) => ({ id, name, kbId, kbName })));
+        return json(res, 200, { config: store.clarificationConfig(user.id) ?? defaultClarificationConfig(),
+          sources, hasToken: store.hasAccountEvaluationToken(user.id) });
+      }
+      if (req.method === 'PUT') {
+        const config = normalizeClarificationConfig(await readJson(req, 512 * 1024));
+        if (config.documentId) {
+          const base = store.knowledgeBase(config.kbId, user.id);
+          const source = base && store.kbDocument(config.kbId, config.documentId);
+          if (!source || source.kind !== 'xlsx' || source.status !== 'ready') throw badRequest('请选择可用的 Excel 订单表。');
+        }
+        store.saveClarificationConfig(user.id, config);
+        return json(res, 200, { config });
+      }
+      if (req.method === 'PATCH') {
+        const body = await readJson(req, 512 * 1024);
+        const current = store.clarificationConfig(user.id) ?? defaultClarificationConfig();
+        for (const field of ['enabled', 'strategy', 'maxTurns', 'ambiguousReply', 'selectedBusinessRuleIds', 'businessRuleDefaults']) {
+          if (Object.hasOwn(body, field)) current[field] = body[field];
+        }
+        if (Object.hasOwn(body, 'businessRuleConditions')) {
+          current.businessRules = updateBusinessRuleConditions(current.businessRules ?? [], body.businessRuleConditions);
+        }
+        const config = normalizeClarificationConfig(current);
+        store.saveClarificationConfig(user.id, config);
+        return json(res, 200, { config });
+      }
+    }
+    if (pathname === '/api/clarification/evaluation-token') {
+      if (req.method === 'POST') {
+        const { token, hash } = createAccountEvaluationToken();
+        store.saveAccountEvaluationToken(user.id, hash);
+        return json(res, 201, { token });
+      }
+      if (req.method === 'DELETE') {
+        store.removeAccountEvaluationToken(user.id);
+        res.writeHead(204, { 'Cache-Control': 'no-store' });
+        return res.end();
+      }
+    }
 
     if (pathname === '/api/skills') {
       if (req.method === 'GET') return json(res, 200, { skills: store.listSkills(user.id) });
@@ -720,6 +1112,7 @@ const server = createServer(async (req, res) => {
             baseUrl: (process.env.LM_STUDIO_URL || 'http://127.0.0.1:1234/v1').replace(/\/+$/, ''),
             model: process.env.LM_STUDIO_MODEL || 'minicpm-v-4.6',
             hasApiKey: Boolean(process.env.LM_STUDIO_API_KEY),
+            vision: resolveLlmConfig().vision,
           },
         });
       }
@@ -839,10 +1232,34 @@ const server = createServer(async (req, res) => {
         if (deleted === 'missing') return json(res, 404, { error: '会话不存在。' });
         if (deleted === 'running') return json(res, 409, { error: '这条会话正在处理消息，请等本轮完成后再删除。' });
         void cleanDeletedImages();
+        void cleanDeletedObjects();
         res.writeHead(204, { 'Cache-Control': 'no-store' });
         return res.end();
       }
       if (req.method === 'POST' && messages) return await sendTurn(req, res, id, user.id);
+    }
+    if (pathname === '/api/chat-files' && req.method === 'POST') {
+      return await uploadChatFile(req, res, user.id, safeFileName(searchParams.get('name'), false));
+    }
+    const attachmentRoute = pathname.match(chatFileRoute);
+    if (req.method === 'DELETE' && attachmentRoute) {
+      if (store.deleteChatUpload(attachmentRoute[1], user.id)) await cleanDeletedObjects();
+      res.writeHead(204, { 'Cache-Control': 'no-store' });
+      return res.end();
+    }
+    if (req.method === 'GET' && attachmentRoute) {
+      const file = store.ownedAttachment(attachmentRoute[1], user.id) ?? store.chatUpload(attachmentRoute[1], user.id);
+      if (!file) return json(res, 404, { error: '附件不存在。' });
+      const inline = Boolean(file.previewKey || legacyInlineImage(file.mime)) && !searchParams.has('download');
+      const preview = inline && file.previewKey;
+      const body = await images.readObject(preview || file.objectKey, preview ? maxChatFileBytes : file.size);
+      const filename = encodeURIComponent(file.name).replace(/['()*]/g, (char) => `%${char.charCodeAt(0).toString(16)}`);
+      res.writeHead(200, {
+        'Content-Type': inline ? preview ? 'image/jpeg' : file.mime : 'application/octet-stream',
+        'Content-Disposition': `${inline ? 'inline' : 'attachment'}; filename*=UTF-8''${filename}`,
+        'Content-Length': body.length, 'Cache-Control': 'private, no-store', 'X-Content-Type-Options': 'nosniff',
+      });
+      return res.end(body);
     }
     const imageRoute = pathname.match(/^\/api\/images\/([a-f\d-]{36})$/);
     if (req.method === 'GET' && imageRoute) {
@@ -863,6 +1280,7 @@ const server = createServer(async (req, res) => {
 
 server.listen(port, process.env.HOST || '127.0.0.1', () => {
   store = openStore(dataDirectory);
+  readOrders = orderReader(store, images);
   store.recoverInterruptedTurns();
   knowledge = openKnowledge();
   kb = openKnowledgeBase(store, images);
