@@ -4,8 +4,8 @@
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>业务轨迹 · AIChater</title>
-    <link rel="stylesheet" href="/style.css?v=trace">
-    <script type="module" src="/trace.js"></script>
+    <link rel="stylesheet" href="/style.css?v=trace-spans">
+    <script type="module" src="/trace.js?v=spans"></script>
   </head>
   <body>
     <main class="trace-page">
@@ -14,6 +14,7 @@
         <h1 id="trace-heading">业务轨迹</h1>
         <p id="trace-summary" role="status">正在读取轨迹…</p>
         <p id="trace-reference" hidden>Trace ID <code id="trace-id"></code></p>
+        <section id="trace-spans" hidden><h2>调用链</h2></section>
         <ol id="trace-events" class="trace-events" aria-label="执行时间线" hidden></ol>
       </section>
     </main>

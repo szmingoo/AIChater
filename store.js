@@ -3,6 +3,7 @@ import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { readSkillBundle, skillSummary } from './skills.js';
+import { maxTraceSpans } from './tracing.js';
 
 export function openStore(directory) {
   mkdirSync(directory, { recursive: true });
@@ -73,6 +74,13 @@ export function openStore(directory) {
       recorded_at TEXT NOT NULL
     );
     CREATE INDEX IF NOT EXISTS turn_trace_events_by_turn ON turn_trace_events(turn_id, id);
+    CREATE TABLE IF NOT EXISTS turn_trace_spans (
+      turn_id TEXT NOT NULL REFERENCES turns(id) ON DELETE CASCADE,
+      span_id TEXT NOT NULL,
+      started_at TEXT NOT NULL,
+      data TEXT NOT NULL,
+      PRIMARY KEY (turn_id, span_id)
+    );
     CREATE TABLE IF NOT EXISTS turn_attachments (
       id TEXT PRIMARY KEY,
       turn_id TEXT NOT NULL REFERENCES turns(id) ON DELETE CASCADE,
@@ -296,6 +304,9 @@ export function openStore(directory) {
     FROM turns t JOIN conversations c ON c.id = t.conversation_id WHERE t.id = ? AND c.user_id = ?`);
   const traceEvents = db.prepare(`SELECT event, detail, recorded_at AS recordedAt
     FROM turn_trace_events WHERE turn_id = ? ORDER BY id`);
+  const recordSpan = db.prepare('INSERT INTO turn_trace_spans (turn_id,span_id,started_at,data) VALUES (?,?,?,?)');
+  const traceSpans = db.prepare('SELECT data FROM turn_trace_spans WHERE turn_id = ? ORDER BY started_at, rowid DESC LIMIT ?');
+  const readSpans = (id) => traceSpans.all(id, maxTraceSpans).map(({ data }) => JSON.parse(data));
   const finish = db.prepare(`UPDATE turns SET status = ?, text = ?, image_key = ?, latency = ?, error = ?, skill_install = ? WHERE id = ?`);
   const getImageKey = db.prepare('SELECT image_key AS imageKey FROM turns WHERE id = ?');
   const getOwnedImageKey = db.prepare(`SELECT t.image_key AS imageKey FROM turns t
@@ -813,8 +824,12 @@ export function openStore(directory) {
     },
     turnTrace(id, userId) {
       const trace = readTrace.get(id, userId);
-      return trace ? { ...trace, events: traceEvents.all(id) } : null;
+      return trace ? { ...trace, spans: readSpans(id), events: traceEvents.all(id) } : null;
     },
+    recordSpan(id, span) {
+      recordSpan.run(id, span.spanId, span.startedAt, JSON.stringify(span));
+    },
+    traceSpans: readSpans,
     turnAttachments: (id) => savedAttachments.all(id),
     ownedAttachment: (id, userId) => ownedAttachment.get(id, userId),
     chatUpload: (id, userId) => getChatUpload.get(id, userId),

@@ -2,6 +2,7 @@ import { request as httpRequest } from 'node:http';
 import { request as httpsRequest } from 'node:https';
 import { readEvents } from './public/sse.js';
 import { skillContext } from './skills.js';
+import { traceSpan } from './tracing.js';
 
 const defaultLlmUrl = (process.env.LM_STUDIO_URL || 'http://127.0.0.1:1234/v1').replace(/\/+$/, '');
 const defaultLlmKey = process.env.LM_STUDIO_API_KEY || '';
@@ -64,7 +65,11 @@ function lmCompletion(payload, timeout, override) {
 
 export const embeddingModel = process.env.LM_STUDIO_EMBEDDING_MODEL || 'text-embedding-bge-small-zh-v1.5';
 
-export async function embedTexts(input) {
+export function embedTexts(input) {
+  return traceSpan('计算文本向量', 'embedding', () => readEmbeddings(input));
+}
+
+async function readEmbeddings(input) {
   const model = embeddingModel;
   const response = await lmRequest('embeddings', { model, input }, 30_000);
   const { data } = await response.json();
@@ -93,21 +98,23 @@ export async function routePrompt(prompt, history, latestImage, preferText = fal
   if (!followsImage && !possibleGeneration) return 'text';
   if (/^(?:你好|谢谢|多谢|好的|hello\b|thanks\b)\s*[!！。.]?$/i.test(prompt)) return 'text';
   try {
-    const response = await lmCompletion({
-      messages: [
-        { role: 'system', content: '你是聊天意图分类器。用户可能要文本回复（text）、新建独立图片（generate）或继续改最近一张图（edit）。图像改动如“再亮一点”“背景白一点”“更写实”归 edit，询问图片内容或其他问题归 text。没有上张图时，生成具体物品如“生成红杯”归 generate，生成文字或代码归 text。只返回意图 JSON。' },
-        { role: 'user', content: JSON.stringify({ previousImageRequest: latestImage?.prompt ?? null, request: prompt }) },
-      ],
-      response_format: { type: 'json_schema', json_schema: { name: 'intent', strict: true, schema: {
-        type: 'object', properties: { mode: { type: 'string', enum: ['text', 'generate', 'edit'] } },
-        required: ['mode'], additionalProperties: false,
-      } } },
-      reasoning_effort: llmConfig(llm).local ? 'none' : undefined, temperature: 0, max_tokens: 192,
-    }, 8000, llm);
-    const result = await response.json();
-    const content = result.choices?.[0]?.message?.content;
-    const { mode } = JSON.parse(content);
-    if (['text', 'generate', 'edit'].includes(mode)) return mode;
+    return await traceSpan('调用意图分类模型', 'generation', async () => {
+      const response = await lmCompletion({
+        messages: [
+          { role: 'system', content: '你是聊天意图分类器。用户可能要文本回复（text）、新建独立图片（generate）或继续改最近一张图（edit）。图像改动如“再亮一点”“背景白一点”“更写实”归 edit，询问图片内容或其他问题归 text。没有上张图时，生成具体物品如“生成红杯”归 generate，生成文字或代码归 text。只返回意图 JSON。' },
+          { role: 'user', content: JSON.stringify({ previousImageRequest: latestImage?.prompt ?? null, request: prompt }) },
+        ],
+        response_format: { type: 'json_schema', json_schema: { name: 'intent', strict: true, schema: {
+          type: 'object', properties: { mode: { type: 'string', enum: ['text', 'generate', 'edit'] } },
+          required: ['mode'], additionalProperties: false,
+        } } },
+        reasoning_effort: llmConfig(llm).local ? 'none' : undefined, temperature: 0, max_tokens: 192,
+      }, 8000, llm);
+      const result = await response.json();
+      const content = result.choices?.[0]?.message?.content;
+      const { mode } = JSON.parse(content);
+      return ['text', 'generate', 'edit'].includes(mode) ? mode : 'text';
+    });
   } catch {
     // Explicit modes and the common edit phrases work even if LM Studio is unavailable.
   }

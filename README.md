@@ -104,6 +104,8 @@ npm run rag:import -- 'D:/LenovoQMDownload/基层矛盾纠纷调解通用话术.
 
 在 Bencher 的 AIChater 业务里，给每个评测接口的请求头填入登录会话的 `Cookie: aichat_session=<值>`。AIChater 会使用该账号的澄清配置和知识库权限。配置 Cookie 时移除请求上的 Authorization 头，登录会话过期后更新 Cookie。容器部署可使用 `http://host.docker.internal:3190`。可通过 AIChater 的 `AICHAT_EVALUATION_HOSTS` 配置调用地址，默认包含 `localhost`、`127.0.0.1` 和 `host.docker.internal`。
 
+同一轮对话的首问和澄清续答共用 `traceId`。SSE 的 `clarification_required`、`done` 和 `error` 事件携带 `spans`，Bencher 可用 `parentSpanId` 展示模型、检索和工具调用的层级。Span 保存在本地 SQLite，`/api/traces/{traceId}` 沿用业务轨迹的账号权限。
+
 现有 Bearer Token 接入继续可用。账号评测 Token 使用对应用户的数据，通过 `AICHAT_EVALUATION_TOKEN` 配置的服务 Token 使用独立评测账号。
 
 | 请求 | 用途 |

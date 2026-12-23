@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import feishu from './feishu.js';
 import tencentDocs from './tencent-docs.js';
 import { decryptSecret, encryptSecret } from '../secrets.js';
+import { traceSpan } from '../tracing.js';
 
 const providers = new Map([[feishu.id, feishu], [tencentDocs.id, tencentDocs]]);
 const states = new Map();
@@ -271,10 +272,10 @@ export function openPlugins(store) {
         const provider = providers.get(scope.connection.provider);
         const credentials = await credentialsFor(scope.userId, scope.connection);
         let metas = scope.documents;
-        if (!metas.length) metas = (await provider.listDocuments(credentials, '')).slice(0, 5);
+        if (!metas.length) metas = (await traceSpan('列出插件文档', 'tool', () => provider.listDocuments(credentials, ''))).slice(0, 5);
         for (const meta of metas.slice(0, 8)) {
           try {
-            const document = await fetchContent(scope.userId, scope, meta);
+            const document = await traceSpan('读取插件文档', 'tool', () => fetchContent(scope.userId, scope, meta));
             const perDocument = splitContent(document.content)
               .map((text) => ({ text, score: scoreText(tokens, `${document.title}\n${text}`) }))
               .filter(({ score }) => score > 0)

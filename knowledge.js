@@ -2,6 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { embeddingModel, embedTexts } from './providers.js';
+import { traceSpan } from './tracing.js';
 
 export const dataDirectory = process.env.CHAT_DATA_DIR || fileURLToPath(new URL('./data/', import.meta.url));
 const topK = 3;
@@ -83,10 +84,10 @@ export function openKnowledge() {
 
   async function search(vector, scenarios) {
     const filter = scenarios.length ? `${modelFilter} && categoryLeaf in ${JSON.stringify(scenarios)}` : modelFilter;
-    return request('entities/search', {
+    return traceSpan('查询话术库向量', 'database', () => request('entities/search', {
       collectionName: aliasName, data: [Array.from(vector)], annsField: 'embedding', filter, limit: topK,
       outputFields: ['chunkId', 'passage', 'categoryLeaf'], consistencyLevel: 'Strong',
-    });
+    }));
   }
 
   async function replace(passages) {

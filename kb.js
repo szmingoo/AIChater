@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import { parseDocument, chunkSections, maxDocumentBytes } from './kb-docs.js';
 import { embedTexts, embeddingModel, summarizeKnowledgeDocument } from './providers.js';
+import { traceSpan } from './tracing.js';
 
 const queryPrefix = '为这个句子生成表示以用于检索相关文章：';
 const vectorHits = 40;
@@ -437,7 +438,7 @@ export function openKnowledgeBase(store, images) {
     const filter = milvusFilter(scopes);
     if (!filter) return { items: [], strong: false };
     const [vector] = await embedTexts([`${queryPrefix}${text}`]);
-    const hits = await searchVectors(vector, filter);
+    const hits = await traceSpan('查询知识库向量', 'database', () => searchVectors(vector, filter));
     const chunks = store.kbChunksForScopes(scopes);
     if (!chunks.length) return { items: [], strong: false };
     const queryTokens = uniqueTokens(text);

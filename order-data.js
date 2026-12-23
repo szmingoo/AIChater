@@ -1,5 +1,6 @@
 import readWorkbook from 'read-excel-file/node';
 import { maxDocumentBytes } from './kb-docs.js';
+import { traceSpan } from './tracing.js';
 
 const columns = {
   id: ['订单号', '订单编号', '订单ID', '序号', 'order_id'],
@@ -63,8 +64,8 @@ export function orderReader(store, images) {
     }
     const cached = cache.get(document.id);
     if (cached?.version === document.updatedAt) return cached.rows;
-    const buffer = await images.readObject(document.objectKey, maxDocumentBytes);
-    const rows = orderRows(await readWorkbook(buffer));
+    const buffer = await traceSpan('从对象存储读取订单表', 'storage', () => images.readObject(document.objectKey, maxDocumentBytes));
+    const rows = await traceSpan('解析订单表', 'tool', async () => orderRows(await readWorkbook(buffer)));
     if (cache.size >= 8) cache.delete(cache.keys().next().value);
     cache.set(document.id, { version: document.updatedAt, rows });
     return rows;

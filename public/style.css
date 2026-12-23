@@ -448,6 +448,8 @@ button:focus-visible, a:focus-visible, select:focus-visible, input:focus-visible
 .trace-events li { display: flex; flex-wrap: wrap; gap: 4px 18px; padding: 12px 0; border-top: 1px solid var(--line); }
 .trace-events time { color: var(--muted); font-variant-numeric: tabular-nums; }
 .trace-events p { margin: 0; overflow-wrap: anywhere; }
+.trace-span-list { margin: 8px 0; padding-inline-start: 20px; overflow-wrap: anywhere; }
+.trace-span-list li { padding-block: 4px; }
 
 .clarification-icon { position: relative; width: 14px; height: 11px; margin: 0 auto 2px; border: 1.5px solid currentColor; border-radius: 4px 4px 4px 1px; }
 .clarification-icon::before { content: ""; position: absolute; bottom: -3px; left: -1.5px; width: 4px; height: 4px; border-left: 1.5px solid currentColor; border-bottom: 1.5px solid currentColor; transform: skewY(-35deg); }

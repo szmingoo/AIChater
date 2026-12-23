@@ -4,6 +4,7 @@ import { readFile } from 'node:fs/promises';
 import { accountEvaluationTokenHash, beginSession, createAccountEvaluationToken, credentials, endSession,
   hasEvaluationToken, hashPassword, sessionHash, verifyPassword } from './auth.js';
 import { openStore } from './store.js';
+import { startTurnSpan, traceSpan } from './tracing.js';
 import { openImageStorage } from './images.js';
 import {
   clarifyWithModel, listLlmModels, makeSkillDraft, providerStatus, resolveLlmConfig, routePrompt, runImage, selectSkill,
@@ -41,7 +42,7 @@ const tracePage = /^\/traces\/([a-f\d-]{36})$/;
 const traceApi = /^\/api\/traces\/([a-f\d-]{36})$/;
 const traceEvents = new Set(['accepted', 'status', 'mode', 'skill', 'execution_step', 'clarification_required',
   'done', 'error', 'sources', 'attachments', 'image']);
-const traceResponseEvents = new Set(['accepted', 'done', 'error', 'clarification_required']);
+const turnEndEvents = new Map([['done', 'completed'], ['error', 'error'], ['clarification_required', 'waiting']]);
 const staticFiles = new Map([
   ['/', ['index.html', 'text/html; charset=utf-8']],
   ['/login', ['login.html', 'text/html; charset=utf-8']],
@@ -361,7 +362,7 @@ async function runSkillTurn(action, input, previous, chatId, userId, send, llm) 
   let bundleInput = skillBundle;
   if (action === 'draft') {
     send('status', { phase: 'drafting-skill' });
-    draft = await makeSkillDraft(prompt, llm);
+    draft = await traceSpan('生成 Skill 草稿', 'generation', () => makeSkillDraft(prompt, llm));
     bundleInput = { files: [{ path: 'SKILL.md', content: draft }] };
   }
   const bundle = readSkillBundle(bundleInput);
@@ -450,6 +451,7 @@ async function sendTurn(req, res, chatId, userId, { evaluation = false } = {}) {
     uploads,
   });
   if (!pending) return json(res, 409, { error: '本会话有尚未结束的消息，请先完成澄清。' });
+  const span = startTurnSpan(store, pending.id, Boolean(continuation));
   const trace = { traceId: pending.id, traceUrl: `/traces/${pending.id}` };
   res.writeHead(200, {
     'Content-Type': 'text/event-stream; charset=utf-8',
@@ -460,6 +462,10 @@ async function sendTurn(req, res, chatId, userId, { evaluation = false } = {}) {
   });
   res.flushHeaders();
   let lastStage;
+  let terminal;
+  const writeEvent = (event, data) => {
+    if (!res.destroyed && !res.writableEnded) res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+  };
   const send = (event, data) => {
     if (traceEvents.has(event)) {
       const stage = { status: data.phase, mode: data.mode, skill: data.skill, clarification_required: data.phase,
@@ -474,8 +480,8 @@ async function sendTurn(req, res, chatId, userId, { evaluation = false } = {}) {
       }
       lastStage = phase;
     }
-    if (traceResponseEvents.has(event)) data = { ...data, ...trace };
-    if (!res.destroyed && !res.writableEnded) res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+    if (turnEndEvents.has(event)) terminal = { event, data };
+    else writeEvent(event, event === 'accepted' ? { ...data, ...trace } : data);
   };
   const heartbeats = setInterval(() => {
     if (!res.destroyed && !res.writableEnded) res.write(': keep-alive\n\n');
@@ -490,7 +496,8 @@ async function sendTurn(req, res, chatId, userId, { evaluation = false } = {}) {
     send('status', { phase: 'routing' });
     if (skillAction) {
       send('mode', { mode: 'skill', sourceImageId: null });
-      const result = await runSkillTurn(skillAction, { prompt, skillBundle, skillConfirmationId, skillDraft }, previous, chatId, userId, send, llm);
+      const result = await span.run('执行 Skill 操作', 'tool', () =>
+        runSkillTurn(skillAction, { prompt, skillBundle, skillConfirmationId, skillDraft }, previous, chatId, userId, send, llm));
       text = result.text;
       send('delta', { text });
       send('done', { turn: await turnResponse(store.finish(pending.id, result)) });
@@ -503,7 +510,8 @@ async function sendTurn(req, res, chatId, userId, { evaluation = false } = {}) {
     const orderLookup = acceptsLookup && !orderCount && config?.enabled && isOrderQuery(prompt);
     const ragQuery = acceptsLookup && !orderCount && !orderLookup ? mediationQuery(prompt, history) : null;
     const action = hasFiles || orderCount || orderLookup ? 'text' : mode !== 'auto' ? mode : sourceImageId ? 'edit'
-      : await routePrompt(prompt, history, latestImage, Boolean(ragQuery) || kbScopes.length > 0, llm);
+      : await span.run('判断意图并路由', 'chain', () =>
+        routePrompt(prompt, history, latestImage, Boolean(ragQuery) || kbScopes.length > 0, llm));
     const source = action === 'edit' ? selected : null;
     store.resolve(pending.id, action, source?.id ?? null);
     if (action === 'edit' && !source) throw new Error('这个会话还没有可编辑的图片，请先生成一张。');
@@ -515,26 +523,27 @@ async function sendTurn(req, res, chatId, userId, { evaluation = false } = {}) {
       state ??= { config, startedAt: pending.createdAt, exchanges: [], pending: null, process: [],
         mounts: { knowledge, plugins: pluginInput } };
       if (orderLookup) state.orderSource ??= orderSource(store, userId, config, kbScopes, prompt);
-      const result = await runClarification({ turn: pending, state, prompt, history, chatId, userId, llm, send });
+      const result = await span.run('执行前澄清', 'chain', () =>
+        runClarification({ turn: pending, state, prompt, history, chatId, userId, llm, send }));
       if (result === null) return;
       resolvedPrompt = result;
     }
     if (orderCount) {
       if (state) {
-        const result = await runClarification({ turn: pending, state, prompt, history, chatId, userId, llm, send,
-          execution: { orderCount: true } });
+        const result = await span.run('执行中澄清', 'chain', () =>
+          runClarification({ turn: pending, state, prompt, history, chatId, userId, llm, send, execution: { orderCount: true } }));
         if (result === null) return;
       }
-      await sendOrderCount({ turn: pending, state, prompt, userId, kbScopes, send });
+      await span.run('统计订单', 'tool', () => sendOrderCount({ turn: pending, state, prompt, userId, kbScopes, send }));
       return;
     }
     let attachments = [];
     if (hasFiles) {
       send('status', { phase: 'reading-attachments' });
-      const inputs = uploads.length ? await Promise.all(uploads.map(async (file) => ({
+      const inputs = uploads.length ? await span.run('读取已上传附件', 'storage', () => Promise.all(uploads.map(async (file) => ({
         ...file, buffer: await images.readObject(file.objectKey, file.size),
-      }))) : files;
-      attachments = await readChatFiles(inputs, llm.vision);
+      })))) : files;
+      attachments = await span.run('解析附件', 'tool', () => readChatFiles(inputs, llm.vision));
       if (files.length) await images.ready();
       for (const [index, file] of inputs.entries()) {
         const { preview, readIssue } = attachments[index];
@@ -562,7 +571,7 @@ async function sendTurn(req, res, chatId, userId, { evaluation = false } = {}) {
         return;
       }
     }
-    const skill = quoteCount || hasFiles ? null : await selectTurnSkill(userId, resolvedPrompt, send);
+    const skill = quoteCount || hasFiles ? null : await span.run('选择 Skill', 'chain', () => selectTurnSkill(userId, resolvedPrompt, send));
     const publishSkill = (name) => {
       store.recordSkill(pending.id, name);
       send('skill', { skill: name });
@@ -576,10 +585,12 @@ async function sendTurn(req, res, chatId, userId, { evaluation = false } = {}) {
       if (mounted) {
         send('status', { phase: 'retrieving' });
         const kbResult = kbScopes.length
-          ? await kb.retrieve(resolvedPrompt, kbScopes, { limit: llm.contextWindow >= 16000 ? 8 : 6 })
+          ? await span.run('检索知识库', 'retriever', () => kb.retrieve(resolvedPrompt, kbScopes, { limit: llm.contextWindow >= 16000 ? 8 : 6 }))
           : { items: [], strong: false };
         let pluginResult = { items: [], strong: false };
-        if (!kbResult.strong && pluginScopes.length) pluginResult = await plugins.retrieve(resolvedPrompt, pluginScopes);
+        if (!kbResult.strong && pluginScopes.length) {
+          pluginResult = await span.run('检索插件文档', 'retriever', () => plugins.retrieve(resolvedPrompt, pluginScopes));
+        }
         const overview = kbScopes.length > 0 && kb.wantsOverview(resolvedPrompt);
         const items = kbResult.strong ? kbResult.items
           : pluginResult.items.length ? [...pluginResult.items, ...kbResult.items] : kbResult.items;
@@ -598,12 +609,13 @@ async function sendTurn(req, res, chatId, userId, { evaluation = false } = {}) {
         send('sources', { sources, modelSources: knowledgeSources });
       } else if (ragQuery) {
         send('status', { phase: 'retrieving' });
-        sources = await knowledge.retrieve(ragQuery);
+        sources = await span.run('检索话术库', 'retriever', () => knowledge.retrieve(ragQuery));
         if (quoteCount) sources = sources.slice(0, quoteCount);
       }
       if (state) {
         const execution = { skill: skill?.name ?? null, sourceCount: sources?.length ?? 0 };
-        const result = await runClarification({ turn: pending, state, prompt, history, chatId, userId, llm, send, execution });
+        const result = await span.run('执行中澄清', 'chain', () =>
+          runClarification({ turn: pending, state, prompt, history, chatId, userId, llm, send, execution }));
         if (result === null) return;
         resolvedPrompt = result;
       }
@@ -630,34 +642,36 @@ async function sendTurn(req, res, chatId, userId, { evaluation = false } = {}) {
           chunkId, position: index + 1, text: wording, category, scenario,
         })) : null;
         const visionImage = !hasFiles && !mounted && llm.vision && latestImage?.imageKey && !sourceImageId && visionQuestion.test(prompt)
-          ? await images.get(latestImage.imageKey).catch(() => null) : null;
-        await streamChat(resolvedPrompt, history, {
-          onDelta: write,
-          onReasoning: () => send('status', { phase: 'reasoning' }),
-          modelSources,
-          knowledgeSources: mounted ? knowledgeSources : null,
-          wikiContext,
-          image: visionImage,
-          attachments,
-          onModelSources: mounted ? undefined : publishSources,
-          skill,
-          onSkill: publishSkill,
-          llm,
+          ? await span.run('读取参考图', 'storage', () => images.get(latestImage.imageKey)).catch(() => null) : null;
+        await span.run('生成正文', 'generation', async () => {
+          await streamChat(resolvedPrompt, history, {
+            onDelta: write,
+            onReasoning: () => send('status', { phase: 'reasoning' }),
+            modelSources,
+            knowledgeSources: mounted ? knowledgeSources : null,
+            wikiContext,
+            image: visionImage,
+            attachments,
+            onModelSources: mounted ? undefined : publishSources,
+            skill,
+            onSkill: publishSkill,
+            llm,
+          });
+          if (!text.trim()) throw new Error('模型服务没有返回正文，请重试。');
         });
       }
-      if (!text.trim()) throw new Error('模型服务没有返回正文，请重试。');
       result = { text };
     } else {
       imageJobs++;
       try {
-        await images.ready();
-        const original = source ? await images.get(source.imageKey) : null;
+        await span.run('检查图片存储', 'storage', () => images.ready());
+        const original = source ? await span.run('读取原图', 'storage', () => images.get(source.imageKey)) : null;
         if (source && !original.length) throw new Error('MinIO 中的参考原图为空。');
-        const imagePrompt = skill ? await skillImagePrompt(prompt, action, skill, llm) : prompt;
+        const imagePrompt = skill ? await span.run('准备图片指令', 'generation', () => skillImagePrompt(prompt, action, skill, llm)) : prompt;
         if (skill) publishSkill(skill.name);
         send('status', { phase: 'queued' });
-        const { image, latency } = await runImage(imagePrompt, original,
-          () => send('status', { phase: action === 'edit' ? 'editing' : 'generating' }));
+        const { image, latency } = await span.run(action === 'edit' ? '编辑图片' : '生成图片', 'tool', () =>
+          runImage(imagePrompt, original, () => send('status', { phase: action === 'edit' ? 'editing' : 'generating' })));
         send('status', { phase: 'saving' });
         const imageKey = `images/${pending.id}.jpg`;
         if (evaluation) {
@@ -666,7 +680,7 @@ async function sendTurn(req, res, chatId, userId, { evaluation = false } = {}) {
         } else {
           links = await imageLinks(pending.id, imageKey);
         }
-        await images.put(imageKey, image);
+        await span.run('保存图片', 'storage', () => images.put(imageKey, image));
         uploadedKey = imageKey;
         result = { imageKey, latency };
       } finally {
@@ -690,6 +704,16 @@ async function sendTurn(req, res, chatId, userId, { evaluation = false } = {}) {
     send('error', { error: message, turn });
   } finally {
     clearInterval(heartbeats);
+    span.finish(turnEndEvents.get(terminal?.event) ?? 'error');
+    if (terminal) {
+      let spans = [];
+      try {
+        spans = store.traceSpans(pending.id);
+      } catch (error) {
+        console.error('Could not read turn spans:', error.code || error.name);
+      }
+      writeEvent(terminal.event, { ...terminal.data, ...trace, spans });
+    }
     res.end();
   }
 }
@@ -697,7 +721,7 @@ async function sendTurn(req, res, chatId, userId, { evaluation = false } = {}) {
 async function runClarification({ turn, state, prompt, history, chatId, userId, llm, send, execution }) {
   const { config, orderSource: source } = state;
   if (source && !execution) send('status', { phase: 'retrieving' });
-  const rows = source && !execution ? await readOrders(userId, source.kbId, source.docId) : [];
+  const rows = source && !execution ? await traceSpan('读取订单表', 'retriever', () => readOrders(userId, source.kbId, source.docId)) : [];
   const result = await advanceClarification({ prompt, state, rows, execution,
     history: history.filter(({ status }) => status === 'done').slice(-3)
       .map(({ prompt: request, text }) => ({ request: request.slice(0, 500), text: text.slice(0, 500) })),
@@ -709,7 +733,7 @@ async function runClarification({ turn, state, prompt, history, chatId, userId, 
     },
     model: async (action, input) => {
       try {
-        return await clarifyWithModel(action, input, llm);
+        return await traceSpan('调用澄清模型', 'generation', () => clarifyWithModel(action, input, llm));
       } catch (error) {
         if (action === 'decision' && config.strategy === 'model') throw error;
         return null;
@@ -759,7 +783,7 @@ async function sendOrderCount({ turn, state, prompt, userId, kbScopes, send }) {
   const config = state?.config ?? store.clarificationConfig(userId);
   const source = orderSource(store, userId, config, kbScopes, prompt);
   send('status', { phase: 'retrieving' });
-  const rows = await readOrders(userId, source.kbId, source.docId);
+  const rows = await traceSpan('读取订单表', 'retriever', () => readOrders(userId, source.kbId, source.docId));
   const { filters, count } = countOrders(rows, prompt, { startedAt, exchanges });
   const { date, store: shop, orderId } = filters;
   const period = date ? `${date.from} 至 ${date.to}` : '全部日期';

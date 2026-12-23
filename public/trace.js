@@ -13,6 +13,27 @@ const states = { running: '执行中', waiting_clarification: '等待澄清', de
   cancelled: '已取消', done: '已完成', error: '执行错误' };
 const summary = document.getElementById('trace-summary');
 const formatTime = new Intl.DateTimeFormat('zh-CN', { hour: '2-digit', minute: '2-digit', second: '2-digit', fractionalSecondDigits: 3 });
+const spanStatuses = { completed: '完成', error: '错误', waiting: '等待澄清' };
+
+function displaySpans(spans) {
+  const children = Map.groupBy(spans, ({ parentSpanId }) => parentSpanId);
+  const ids = new Set(spans.map(({ spanId }) => spanId));
+  function list(nodes) {
+    const branch = document.createElement('ol');
+    branch.className = 'trace-span-list';
+    for (const span of nodes) {
+      const item = document.createElement('li');
+      item.textContent = `${span.name} · ${spanStatuses[span.status] ?? span.status} · ${span.durationMs} ms`;
+      const nested = children.get(span.spanId);
+      if (nested?.length) item.append(list(nested));
+      branch.append(item);
+    }
+    return branch;
+  }
+  const section = document.getElementById('trace-spans');
+  section.append(list(spans.filter(({ parentSpanId }) => !ids.has(parentSpanId))));
+  section.hidden = false;
+}
 
 try {
   const traceId = location.pathname.split('/').at(-1);
@@ -27,6 +48,7 @@ try {
     summary.textContent = [trace.title, status, !trace.events.length && '暂无执行事件'].filter(Boolean).join(' · ');
     document.getElementById('trace-id').textContent = trace.traceId;
     document.getElementById('trace-reference').hidden = false;
+    if (trace.spans?.length) displaySpans(trace.spans);
     const events = document.getElementById('trace-events');
     for (const event of trace.events) {
       const item = document.createElement('li');
