@@ -2,20 +2,28 @@ const form = document.getElementById('auth-form');
 const password = document.getElementById('password');
 const submit = document.getElementById('auth-submit');
 const error = document.getElementById('auth-error');
-const registering = new URLSearchParams(location.search).get('mode') === 'register';
+const params = new URLSearchParams(location.search);
+const registering = params.get('mode') === 'register';
+const next = params.get('next') || '';
+const destination = /^\/traces\/[a-f\d-]{36}$/.test(next) ? next : '/';
+const authSwitch = document.getElementById('auth-switch-link');
 const label = registering ? '注册' : '登录';
 
 if (registering) {
   document.title = '注册 · AIChater';
   document.getElementById('auth-title').textContent = '创建账号';
   document.getElementById('auth-switch-label').textContent = '已有账号？';
-  const link = document.getElementById('auth-switch-link');
-  link.href = '/login';
-  link.textContent = '登录';
+  authSwitch.href = '/login';
+  authSwitch.textContent = '登录';
   form.action = '/api/auth/register';
   password.autocomplete = 'new-password';
   password.minLength = 6;
   submit.textContent = label;
+}
+if (destination !== '/') {
+  const switchUrl = new URL(authSwitch.href);
+  switchUrl.searchParams.set('next', destination);
+  authSwitch.href = switchUrl;
 }
 
 form.addEventListener('submit', async (event) => {
@@ -31,7 +39,7 @@ form.addEventListener('submit', async (event) => {
       body: JSON.stringify({ username: form.elements.username.value, password: password.value }),
     });
     if (response.ok) {
-      location.replace('/');
+      location.replace(destination);
       return;
     }
     const result = await response.json().catch(() => ({}));

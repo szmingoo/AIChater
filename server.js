@@ -35,11 +35,19 @@ if (evaluationToken && !/^[A-Za-z0-9_-]{32,128}$/.test(evaluationToken)) {
 const evaluationUserKey = ':bencher-evaluation';
 const evaluationConversations = '/api/evaluation/conversations';
 const evaluationMessages = /^\/api\/evaluation\/conversations\/([a-f\d-]{36})\/messages$/;
+const evaluationConversationState = /^\/api\/evaluation\/conversations\/([a-f\d-]{36})\/state$/;
 const evaluationImages = /^\/api\/evaluation\/images\/([a-f\d-]{36})$/;
+const tracePage = /^\/traces\/([a-f\d-]{36})$/;
+const traceApi = /^\/api\/traces\/([a-f\d-]{36})$/;
+const traceEvents = new Set(['accepted', 'status', 'mode', 'skill', 'execution_step', 'clarification_required',
+  'done', 'error', 'sources', 'attachments', 'image']);
+const traceResponseEvents = new Set(['accepted', 'done', 'error', 'clarification_required']);
 const staticFiles = new Map([
   ['/', ['index.html', 'text/html; charset=utf-8']],
   ['/login', ['login.html', 'text/html; charset=utf-8']],
   ['/login.js', ['login.js', 'text/javascript; charset=utf-8']],
+  ['/trace.html', ['trace.html', 'text/html; charset=utf-8']],
+  ['/trace.js', ['trace.js', 'text/javascript; charset=utf-8']],
   ['/app.js', ['app.js', 'text/javascript; charset=utf-8']],
   ['/chat-files.js', ['chat-files.js', 'text/javascript; charset=utf-8']],
   ['/api.js', ['api.js', 'text/javascript; charset=utf-8']],
@@ -442,13 +450,31 @@ async function sendTurn(req, res, chatId, userId, { evaluation = false } = {}) {
     uploads,
   });
   if (!pending) return json(res, 409, { error: '本会话有尚未结束的消息，请先完成澄清。' });
+  const trace = { traceId: pending.id, traceUrl: `/traces/${pending.id}` };
   res.writeHead(200, {
     'Content-Type': 'text/event-stream; charset=utf-8',
     'Cache-Control': 'no-cache, no-transform',
     'X-Accel-Buffering': 'no',
+    'X-Trace-Id': trace.traceId,
+    'X-Trace-Url': trace.traceUrl,
   });
   res.flushHeaders();
+  let lastStage;
   const send = (event, data) => {
+    if (traceEvents.has(event)) {
+      const stage = { status: data.phase, mode: data.mode, skill: data.skill, clarification_required: data.phase,
+        execution_step: data.step ? [data.step.name, data.step.status].filter(Boolean).join(' · ') : null }[event] ?? null;
+      const phase = event === 'status' ? stage : undefined;
+      if (event !== 'status' || phase !== lastStage) {
+        try {
+          store.recordTrace(pending.id, event === 'accepted' && continuation ? 'resumed' : event, stage);
+        } catch (error) {
+          console.error('Could not save turn trace event:', error.code || error.name);
+        }
+      }
+      lastStage = phase;
+    }
+    if (traceResponseEvents.has(event)) data = { ...data, ...trace };
     if (!res.destroyed && !res.writableEnded) res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
   };
   const heartbeats = setInterval(() => {
@@ -801,8 +827,9 @@ const server = createServer(async (req, res) => {
     const host = req.headers.host?.replace(/:\d+$/, '').toLowerCase();
     const { pathname, searchParams } = new URL(req.url, 'http://127.0.0.1');
     const evaluationChat = pathname.match(evaluationMessages);
+    const evaluationState = pathname.match(evaluationConversationState);
     const evaluationImage = pathname.match(evaluationImages);
-    if (pathname === evaluationConversations || evaluationChat || evaluationImage) {
+    if (pathname === evaluationConversations || evaluationChat || evaluationState || evaluationImage) {
       if (!evaluationHosts.has(host) || req.headers.origin) {
         return json(res, 403, { error: '评测请求必须通过受信任的服务地址访问。' });
       }
@@ -815,9 +842,18 @@ const server = createServer(async (req, res) => {
       if (!account && (!evaluationToken || !hasEvaluationToken(req, evaluationToken))) {
         return json(res, 401, { error: '评测服务凭证无效。' }, { 'WWW-Authenticate': 'Bearer' });
       }
-      const method = evaluationImage ? 'GET' : 'POST';
+      const method = evaluationState || evaluationImage ? 'GET' : 'POST';
       if (req.method !== method) return json(res, 405, { error: '评测接口不支持该方法。' }, { Allow: method });
       const userId = account?.id ?? await evaluationUserId();
+      if (evaluationState) {
+        // Read-only persisted conversation evidence for Bencher state assertions.
+        const conversation = store.conversation(evaluationState[1], userId);
+        if (!conversation) return json(res, 404, { error: '会话不存在。' });
+        const turns = store.turns(conversation.id).map(turn => ({
+          id: turn.id, status: turn.status, mode: turn.mode, hasImage: Boolean(turn.imageKey),
+        }));
+        return json(res, 200, { conversationId: conversation.id, turnCount: turns.length, turns });
+      }
       if (evaluationImage) {
         const imageKey = store.ownedImageKey(evaluationImage[1], userId);
         if (!imageKey) return json(res, 404, { error: '图片不存在。' });
@@ -835,13 +871,18 @@ const server = createServer(async (req, res) => {
     if (['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method) && req.headers.origin && req.headers.origin !== `http://${req.headers.host}`) {
       return json(res, 403, { error: '请求必须来自 AIChater 页面。' });
     }
-    if (req.method === 'GET' && staticFiles.has(pathname)) {
-      if (pathname === '/' || pathname === '/login') {
+    const traceRoute = tracePage.test(pathname);
+    if (req.method === 'GET' && (traceRoute || staticFiles.has(pathname))) {
+      if (pathname === '/' || pathname === '/login' || traceRoute) {
         const signedIn = Boolean(store.session(sessionHash(req), Date.now()));
         if (pathname === '/' && !signedIn) return redirect(res, '/login');
-        if (pathname === '/login' && signedIn) return redirect(res, '/');
+        if (traceRoute && !signedIn) return redirect(res, `/login?next=${encodeURIComponent(pathname)}`);
+        if (pathname === '/login' && signedIn) {
+          const next = searchParams.get('next') || '';
+          return redirect(res, tracePage.test(next) ? next : '/');
+        }
       }
-      const [name, contentType] = staticFiles.get(pathname);
+      const [name, contentType] = staticFiles.get(traceRoute ? '/trace.html' : pathname);
       const body = await readFile(new URL(`./public/${name}`, import.meta.url));
       res.writeHead(200, {
         'Content-Type': contentType,
@@ -871,6 +912,16 @@ const server = createServer(async (req, res) => {
     const user = store.session(sessionHash(req), Date.now());
     if (req.method === 'GET' && pathname === '/api/auth/session') return json(res, 200, { user });
     if (!user) return json(res, 401, { error: '请先登录。' });
+
+    const traceMatch = pathname.match(traceApi);
+    if (traceMatch && req.method === 'GET') {
+      let trace = store.turnTrace(traceMatch[1], user.id);
+      if (!trace && user.id === store.user('admin')?.id) {
+        const evaluator = store.user(evaluationUserKey);
+        if (evaluator) trace = store.turnTrace(traceMatch[1], evaluator.id);
+      }
+      return trace ? json(res, 200, trace) : json(res, 404, { error: '找不到该业务轨迹。' });
+    }
 
     if (pathname === '/api/clarification/rules/template' && req.method === 'GET') {
       res.writeHead(200, { 'Content-Type': 'text/csv; charset=utf-8',

@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>业务轨迹 · AIChater</title>
+    <link rel="stylesheet" href="/style.css?v=trace">
+    <script type="module" src="/trace.js"></script>
+  </head>
+  <body>
+    <main class="trace-page">
+      <a href="/">返回 AIChater</a>
+      <section class="trace-card" aria-labelledby="trace-heading">
+        <h1 id="trace-heading">业务轨迹</h1>
+        <p id="trace-summary" role="status">正在读取轨迹…</p>
+        <p id="trace-reference" hidden>Trace ID <code id="trace-id"></code></p>
+        <ol id="trace-events" class="trace-events" aria-label="执行时间线" hidden></ol>
+      </section>
+    </main>
+  </body>
+</html>

@@ -65,6 +65,14 @@ export function openStore(directory) {
     CREATE INDEX IF NOT EXISTS turns_by_conversation ON turns(conversation_id);
     CREATE UNIQUE INDEX IF NOT EXISTS only_one_running_turn
       ON turns(conversation_id) WHERE status = 'running';
+    CREATE TABLE IF NOT EXISTS turn_trace_events (
+      id INTEGER PRIMARY KEY,
+      turn_id TEXT NOT NULL REFERENCES turns(id) ON DELETE CASCADE,
+      event TEXT NOT NULL,
+      detail TEXT,
+      recorded_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS turn_trace_events_by_turn ON turn_trace_events(turn_id, id);
     CREATE TABLE IF NOT EXISTS turn_attachments (
       id TEXT PRIMARY KEY,
       turn_id TEXT NOT NULL REFERENCES turns(id) ON DELETE CASCADE,
@@ -283,6 +291,11 @@ export function openStore(directory) {
   const clearQueuedImage = db.prepare('DELETE FROM pending_image_deletions WHERE image_key = ?');
   const resolve = db.prepare('UPDATE turns SET mode = ?, source_image_id = ? WHERE id = ?');
   const recordSources = db.prepare('UPDATE turns SET sources = ?, model_sources = ? WHERE id = ?');
+  const recordTrace = db.prepare('INSERT INTO turn_trace_events (turn_id,event,detail,recorded_at) VALUES (?,?,?,?)');
+  const readTrace = db.prepare(`SELECT t.id AS traceId, t.mode, t.status, c.title
+    FROM turns t JOIN conversations c ON c.id = t.conversation_id WHERE t.id = ? AND c.user_id = ?`);
+  const traceEvents = db.prepare(`SELECT event, detail, recorded_at AS recordedAt
+    FROM turn_trace_events WHERE turn_id = ? ORDER BY id`);
   const finish = db.prepare(`UPDATE turns SET status = ?, text = ?, image_key = ?, latency = ?, error = ?, skill_install = ? WHERE id = ?`);
   const getImageKey = db.prepare('SELECT image_key AS imageKey FROM turns WHERE id = ?');
   const getOwnedImageKey = db.prepare(`SELECT t.image_key AS imageKey FROM turns t
@@ -794,6 +807,13 @@ export function openStore(directory) {
     },
     recordSources(id, sources, modelSources) {
       recordSources.run(JSON.stringify(sources), JSON.stringify(modelSources), id);
+    },
+    recordTrace(id, event, detail) {
+      recordTrace.run(id, event, detail, new Date().toISOString());
+    },
+    turnTrace(id, userId) {
+      const trace = readTrace.get(id, userId);
+      return trace ? { ...trace, events: traceEvents.all(id) } : null;
     },
     turnAttachments: (id) => savedAttachments.all(id),
     ownedAttachment: (id, userId) => ownedAttachment.get(id, userId),

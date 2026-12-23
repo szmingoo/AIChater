@@ -439,6 +439,15 @@ button:focus-visible, a:focus-visible, select:focus-visible, input:focus-visible
 .auth-submit:disabled { opacity: .65; }
 .auth-switch { margin: 17px 0 0; text-align: center; font-size: 13px; color: var(--muted); }
 .auth-switch a { color: var(--green); font-weight: 650; text-underline-offset: 3px; }
+.trace-page { width: min(100%, 760px); margin-inline: auto; padding: 32px 20px; }
+.trace-page > a { color: var(--green); }
+.trace-card { margin-top: 14px; padding: clamp(18px, 5vw, 32px); background: #fff; border: 1px solid var(--line); border-radius: 16px; }
+.trace-card h1 { margin: 0; font-size: 26px; }
+.trace-card > p { color: var(--muted); overflow-wrap: anywhere; }
+.trace-events { margin: 24px 0 0; padding: 0; list-style: none; }
+.trace-events li { display: flex; flex-wrap: wrap; gap: 4px 18px; padding: 12px 0; border-top: 1px solid var(--line); }
+.trace-events time { color: var(--muted); font-variant-numeric: tabular-nums; }
+.trace-events p { margin: 0; overflow-wrap: anywhere; }
 
 .clarification-icon { position: relative; width: 14px; height: 11px; margin: 0 auto 2px; border: 1.5px solid currentColor; border-radius: 4px 4px 4px 1px; }
 .clarification-icon::before { content: ""; position: absolute; bottom: -3px; left: -1.5px; width: 4px; height: 4px; border-left: 1.5px solid currentColor; border-bottom: 1.5px solid currentColor; transform: skewY(-35deg); }
